@@ -299,6 +299,34 @@ fn cost_clouds_skip_empty() {
     finish("COST cloud empty-space return", f);
 }
 
+// ---------------------------------------------------------------- look knobs
+
+/// Budget over the defaults frame: the look knobs add arithmetic only, no texture taps, so their cost is under a twentieth of the clouds'
+/// 2.22 ms (docs/decisions.md, skip_empty row). Untuned: 0.1 ms is about what this gate can tell from run-to-run spread on Metal.
+const LOOK_KNOBS_MS: f64 = 0.1;
+
+/// The look knobs (ms_fill, edge_gain, density_top, base_erode, phase_g_fwd, all on) cost at most LOOK_KNOBS_MS over the defaults frame
+/// (shafts off in every arm). Red arm: `clouds.steps` 96 with the knobs at defaults (more taps) must read above the budget, otherwise the
+/// gate cannot fail.
+#[test]
+#[ignore = "manual gate"]
+fn cost_clouds_look_knobs() {
+    if skip() { return; }
+    let r = arms(&[
+        ("cost_look_none", &["clouds.enabled=false", "clouds.shaft_scale=0"], false), ("cost_look_defaults", &["clouds.shaft_scale=0"], false),
+        ("cost_look_on", &["clouds.shaft_scale=0", "clouds.look.ms_fill=1", "clouds.look.edge_gain=2", "clouds.look.density_top=1.5", "clouds.look.base_erode=0.5", "clouds.look.phase_g_fwd=0.85"], false),
+        ("cost_look_red", &["clouds.shaft_scale=0", "clouds.steps=96"], false),
+    ]);
+    let (off, defaults, on, red) = (diff(r[1], r[0]), Cost { ms: r[1].ms, unc: r[1].spread }, Cost { ms: r[2].ms, unc: r[2].spread }, Cost { ms: r[3].ms, unc: r[3].spread });
+    let limit = Cost { ms: r[1].ms + LOOK_KNOBS_MS, unc: r[1].spread };
+    println!("COST clouds look knobs: clouds {off} ms over none; defaults frame {defaults}, knobs on frame {on} ms (budget <= defaults + {LOOK_KNOBS_MS} = {limit}); red arm (steps 96) frame {red}");
+    if software() { return; }
+    let mut f = vec![];
+    at_most(&mut f, "look knobs on (frame)", on, limit);
+    red_above(&mut f, red, limit);
+    finish("COST clouds look knobs", f);
+}
+
 // ---------------------------------------------------------------- rain shafts
 
 /// Budget 0.3 ms: the roadmap's split for the rain shafts (owner's call).

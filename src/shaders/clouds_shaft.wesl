@@ -140,7 +140,7 @@ fn main(in: FullscreenVertexOutput) -> Out {
             let d2 = density(p.xz + sl * (a2 - p.y), a2, 0.7);
             let od = (d1 + d2) * 0.5 * u.extinction * thick * 0.5 / max(u.sun_dir.y, 0.3) * sh.light_od;
             let tcl = mix(exp(-od), exp(-0.2 * od), 0.5);
-            sun = u.sun_color * atmo_transmittance(R + max(p.y, 0.0), u.sun_dir.y) * tcl * phase(cs, 1.0) * u.light_gain;
+            sun = u.sun_color * atmo_transmittance(R + max(p.y, 0.0), u.sun_dir.y) * tcl * phase(u, cs, 1.0) * u.light_gain;
         }
         let s = sh.albedo * (sun + sa);
         let ts = exp(-dens * sh.sigma * dt);

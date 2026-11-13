@@ -217,11 +217,15 @@ fn body_light(p: vec3<f32>, r: f32, xz: vec2<f32>, alt: f32, l: vec3<f32>, color
     var a = 1.0;
     var b = 1.0;
     var k = 1.0;
-    for (var o = 0; o < 3; o++) {
-        s += a * exp(-od * b) * phase(cv, k);
-        a *= 0.5;
-        b *= 0.5;
-        k *= 0.5;
+    for (var o = 0u; o < u.ms_octaves; o++) {
+        s += a * exp(-od * b) * phase(u, cv, k);
+        a *= u.ms_a;
+        b *= u.ms_b;
+        k *= u.ms_c;
+    }
+    // Transmittance of a slab that scatters without absorbing (two-stream, Meador & Weaver 1980): the light the octaves lose deep in the cloud. clouds.look.ms_fill, 0 = off.
+    if u.ms_fill > 0.0 {
+        s += u.ms_fill * (0.25 / PI) / (1.0 + u.ms_k * od);
     }
     // In-scatter probability (Nubis 2017), strongest looking away from the body; untuned.
     let hc = saturate(h);

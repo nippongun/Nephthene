@@ -175,6 +175,11 @@ pub(crate) fn drive(
     let (fm, wd) = (&wx.cfg.clouds.formation, -w::dir(0.0, wx.cfg.wind.from_deg));
     (m.gpu.type_var, m.gpu.street, m.gpu.street_m, m.gpu.street_stretch, m.gpu.street_wobble) = (fm.type_var, fm.streets, fm.street_m.max(1.0), fm.street_stretch.max(1e-3), fm.street_wobble);
     (m.gpu.street_dir, m.gpu.amb_occ) = (Vec2::new(wd.x, wd.z).normalize_or(Vec2::X), wx.cfg.clouds.look.ambient_occlusion);
+    let lk = &wx.cfg.clouds.look;
+    // ponytail: the octave count is clamped to 1..=8 only as a loop-bound guard for the shader's octave loop, not a look value. Upgrade: if the loop ever takes a bound from a uniform with its own cap, drop this clamp.
+    (m.gpu.ms_a, m.gpu.ms_b, m.gpu.ms_c, m.gpu.ms_fill, m.gpu.ms_k, m.gpu.ms_octaves) = (lk.ms_a, lk.ms_b, lk.ms_c, lk.ms_fill, lk.ms_k, lk.ms_octaves.clamp(1, 8));
+    (m.gpu.edge_gain, m.gpu.density_top, m.gpu.base_rise, m.gpu.top_fade, m.gpu.base_erode) = (lk.edge_gain, lk.density_top, Vec2::from(lk.base_rise), Vec2::from(lk.top_fade), lk.base_erode);
+    (m.gpu.phase_fwd, m.gpu.phase_back, m.gpu.phase_mix) = (lk.phase_g_fwd, lk.phase_g_back, lk.phase_back_mix);
     let f = &wx.cfg.clouds.far_lod;
     (m.gpu.far_on, m.gpu.far_m, m.gpu.far_samples, m.gpu.far_detail) = (f.enabled as u32 as f32, f.start_m, f.samples.max(1) as f32, f.detail as u32 as f32);
 }

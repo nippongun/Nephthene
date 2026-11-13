@@ -357,11 +357,47 @@ pub struct CloudLook {
     /// the sample (Hillaire 2016, the ambient term, with a plain exponential). Cores and thick bases go dark, thin edges stay bright, so
     /// a cloud reads as a solid body. The factor stands for multiple scattering: 1 = single-scattering dark. 0 = off (the look before).
     pub ambient_occlusion: f32,
+    /// Scattering octaves of the sun's light in the cloud march (Wrenninge 2013, Hillaire 2016). Untuned; the default keeps the look before.
+    pub ms_octaves: u32,
+    /// Per octave, the energy kept (multiplied in once per octave). Untuned; the default keeps the look before.
+    pub ms_a: f32,
+    /// Per octave, the optical depth kept (multiplied in once per octave). Untuned; the default keeps the look before.
+    pub ms_b: f32,
+    /// Per octave, the phase anisotropy kept (multiplied in once per octave). Untuned; the default keeps the look before.
+    pub ms_c: f32,
+    /// Diffuse fill added to the scattered sunlight: ms_fill x (1 / 4 pi) / (1 + ms_k x the light march's optical depth). That is the
+    /// transmittance of a slab that scatters without absorbing (two-stream, Meador & Weaver 1980), the light the octaves lose deep in the
+    /// cloud. 0 = off, 1 = physical. Untuned; the default keeps the look before.
+    pub ms_fill: f32,
+    /// The slab's 0.75 x (1 - g), for cloud droplets g = 0.85. Untuned; the default keeps the look before.
+    pub ms_k: f32,
+    /// Cloud density after the coverage threshold is multiplied by this and clamped to 1: a steeper ramp from the edge inward, crisper
+    /// outlines. 1 = off. Untuned; the default keeps the look before.
+    pub edge_gain: f32,
+    /// Density at the top of the cloud type's profile relative to the base (linear in height between); cumulus is densest at the top.
+    /// 1 = off. Untuned; the default keeps the look before.
+    pub density_top: f32,
+    /// Height fraction over which density rises from the layer base, for stratiform cloud (type 0 or 1) and cumuliform cloud (type 0.5).
+    /// Untuned; the default keeps the look before.
+    pub base_rise: [f32; 2],
+    /// The fade toward the type's profile top starts at this fraction of it, stratiform and cumuliform. Untuned; the default keeps the look before.
+    pub top_fade: [f32; 2],
+    /// The base shape is eroded by its own Worley octaves (the base tile's G, B, A channels), carving billows into the cloud body (Schneider
+    /// 2015). 0 = off; keep under 1. Untuned; the default keeps the look before.
+    pub base_erode: f32,
+    /// Dual Henyey-Greenstein phase function, forward lobe. The rain-shaft pass uses it too. Untuned; the default keeps the look before.
+    pub phase_g_fwd: f32,
+    /// Dual Henyey-Greenstein phase function, back lobe. The rain-shaft pass uses it too. Untuned; the default keeps the look before.
+    pub phase_g_back: f32,
+    /// Dual Henyey-Greenstein phase function, share of the back lobe. The rain-shaft pass uses it too. Untuned; the default keeps the look before.
+    pub phase_back_mix: f32,
 }
 impl Default for CloudLook {
     fn default() -> Self {
         CloudLook { cov_boost: 1.5, tower_vsq: 0.3, tower_billow: 0.5, background_blend: 0.05, vary_tile_mul: 2.3,
-                    horizon_step_boost: 3.0, horizon_step_y: 0.5, cheap_empty_steps: 6, ambient_occlusion: 0.0 }
+                    horizon_step_boost: 3.0, horizon_step_y: 0.5, cheap_empty_steps: 6, ambient_occlusion: 0.0,
+                    ms_octaves: 3, ms_a: 0.5, ms_b: 0.5, ms_c: 0.5, ms_fill: 0.0, ms_k: 0.11, edge_gain: 1.0, density_top: 1.0,
+                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3 }
     }
 }
 
@@ -947,5 +983,15 @@ mod tests {
             c.set_path(path, default).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(c, Config::default(), "{path} = {default}");
         }
+    }
+    #[test]
+    fn multiple_scattering_look_round_trips_and_set_path_changes_only_its_field() {
+        let c = Config::default();
+        assert_eq!(Config::from_json(&c.to_json()).unwrap(), c);
+        let mut s = Config::default();
+        s.set_path("clouds.look.ms_fill", "1.0").unwrap();
+        assert_eq!(s.clouds.look.ms_fill, 1.0);
+        s.clouds.look.ms_fill = c.clouds.look.ms_fill;
+        assert_eq!(s, c);
     }
 }

@@ -97,6 +97,12 @@ pub struct CloudGpu {
     /// unit mean-wind direction xz), and clouds.look.ambient_occlusion. See clouds_common.wesl `Clouds`.
     pub type_var: f32, pub street: f32, pub street_m: f32, pub street_stretch: f32,
     pub street_wobble: f32, pub amb_occ: f32, pub street_dir: Vec2,
+    /// clouds.look.ms_a, ms_b, ms_c, ms_fill, ms_k, ms_octaves: multiple scattering in clouds_march.wesl `body_light`. See clouds_common.wesl `Clouds`.
+    pub ms_a: f32, pub ms_b: f32, pub ms_c: f32, pub ms_fill: f32, pub ms_k: f32, pub ms_octaves: u32,
+    /// clouds.look.edge_gain, density_top, base_rise, top_fade, base_erode: the density profile in clouds_common.wesl `density2_at`.
+    pub edge_gain: f32, pub density_top: f32, pub base_rise: Vec2, pub top_fade: Vec2, pub base_erode: f32,
+    /// clouds.look.phase_g_fwd, phase_g_back, phase_back_mix: the dual Henyey-Greenstein phase in clouds_common.wesl `phase`.
+    pub phase_fwd: f32, pub phase_back: f32, pub phase_mix: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.

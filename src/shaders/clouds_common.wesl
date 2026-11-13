@@ -125,6 +125,23 @@ struct Clouds {
     amb_occ: f32,
     // Unit mean-wind direction (world xz): the rows run along it.
     street_dir: vec2<f32>,
+    // clouds.look.ms_a, ms_b, ms_c, ms_fill, ms_k, ms_octaves: multiple scattering in clouds_march.wesl `body_light`.
+    ms_a: f32,
+    ms_b: f32,
+    ms_c: f32,
+    ms_fill: f32,
+    ms_k: f32,
+    ms_octaves: u32,
+    // clouds.look.edge_gain, density_top, base_rise, top_fade, base_erode: the density profile in `density2_at`.
+    edge_gain: f32,
+    density_top: f32,
+    base_rise: vec2<f32>,
+    top_fade: vec2<f32>,
+    base_erode: f32,
+    // clouds.look.phase_g_fwd, phase_g_back, phase_back_mix: the dual Henyey-Greenstein phase in `phase`.
+    phase_fwd: f32,
+    phase_back: f32,
+    phase_mix: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).
@@ -153,18 +170,19 @@ fn hg(c: f32, g: f32) -> f32 {
     return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
 }
 
-// Forward lobe for the silver lining, a weaker back lobe; `k` shrinks both per scattering octave.
-fn phase(c: f32, k: f32) -> f32 {
-    return mix(hg(c, 0.8 * k), hg(c, -0.3 * k), 0.3);
+// Dual Henyey-Greenstein lobes for the silver lining: forward (clouds.look.phase_g_fwd), a weaker back lobe (phase_g_back), mixed by
+// phase_back_mix. `k` shrinks both per scattering octave.
+fn phase(u: Clouds, c: f32, k: f32) -> f32 {
+    return mix(hg(c, u.phase_fwd * k), hg(c, u.phase_back * k), u.phase_mix);
 }
 
 // Cloud type sets the density-height profile (untuned): 0 stratus is thin with a flat base and a hard top, 0.5 cumulus has a
 // flat base and a long soft round top, 1 cumulonimbus fills the layer with a firmer base.
-fn gradient(h: f32, kind: f32) -> f32 {
+fn gradient(u: Clouds, h: f32, kind: f32) -> f32 {
     let top = profile_top(kind);
     let soft = sin(kind * PI);
-    let rise = mix(0.03, 0.07, soft);
-    return smoothstep(0.0, rise, h) * (1.0 - smoothstep(top * mix(0.75, 0.25, soft), top, h));
+    let rise = mix(u.base_rise.x, u.base_rise.y, soft);
+    return smoothstep(0.0, rise, h) * (1.0 - smoothstep(top * mix(u.top_fade.x, u.top_fade.y, soft), top, h));
 }
 
 // Per-pixel white hash (PCG): a base value per pixel, stepped by the golden ratio per VISIT of that pixel (HZD 4x4: one visit per 16 frames,
@@ -214,11 +232,18 @@ fn base_shape_at(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>
 }
 // The two taps of base_shape_at and the CDF of their mean, apart so density2_at can stop after the first.
 fn base_a(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>) -> f32 {
-    return textureSampleLevel(base_tex, ns, p / u.base_tile, 0.0).r;
+    return billow(u, textureSampleLevel(base_tex, ns, p / u.base_tile, 0.0));
 }
 fn base_b(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>) -> f32 {
     let q = vec3(0.7986 * p.x - 0.6018 * p.z, p.y, 0.6018 * p.x + 0.7986 * p.z) + vec3(3170.0, 910.0, 5230.0);
-    return textureSampleLevel(base_tex, ns, q / u.base_tile2, 0.0).r;
+    return billow(u, textureSampleLevel(base_tex, ns, q / u.base_tile2, 0.0));
+}
+// Erosion of the base shape by its own Worley fbm, carving billows (Schneider 2015, clouds.look.base_erode). It only lowers the value,
+// so density2_at's skip_empty bound shape_cdf(a, 1.0) stays an upper bound. ponytail: the octave weights are the detail fbm's
+// (0.625/0.25/0.125 as in density2_at); lift into config if they need tuning.
+fn billow(u: Clouds, t: vec4<f32>) -> f32 {
+    if u.base_erode <= 0.0 { return t.r; }
+    return saturate(remap(t.r, u.base_erode * (1.0 - (t.g * 0.625 + t.b * 0.25 + t.a * 0.125)), 1.0, 0.0, 1.0));
 }
 fn shape_cdf(a: f32, b: f32) -> f32 {
     let m = 0.5 * (a + b);
@@ -277,7 +302,7 @@ fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>
     }
     var g = 0.0;
     if !tower {
-        g = gradient(h_shell, kind);
+        g = gradient(u, h_shell, kind);
         if skip && g <= 0.0 { return vec3(0.0, 0.0, kind); }
     }
     var cov = select(m.r, u.coverage_override, u.coverage_override >= 0.0);
@@ -306,9 +331,12 @@ fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>
     var h = h_shell;
     if tower {
         h = (alt - u.bottom) / max(tower_depth(u, kind) * sqrt(saturate((bs_col - lo) / max(1.0 - lo, 1e-4))), 50.0);
-        g = gradient(h, kind);
+        g = gradient(u, h, kind);
     }
     var c = saturate(remap(bs * g, lo, 1.0, 0.0, 1.0));
+    // clouds.look.edge_gain, a steeper ramp from the edge inward; clouds.look.density_top, density grows toward the type's profile top as in cumulus.
+    // Both 1 = off (the branch keeps the default bit-identical). c0 is taken after, so the eroded and the un-eroded density both get it.
+    if u.edge_gain != 1.0 || u.density_top != 1.0 { c = saturate(c * u.edge_gain) * mix(1.0, u.density_top, saturate(saturate(h) / profile_top(kind))); }
     let c0 = c;
     h = saturate(h);
     if detail && c > 0.0 {
