@@ -230,6 +230,12 @@
       "samples": 8,
       "detail": false
     },
+    "poster": {
+      "enabled": false,
+      "edge": 0.5,
+      "aa_px": 1.0,
+      "lit_blur": 1.0
+    },
     "noise": {
       "base_res": 128,
       "base_freqs": [

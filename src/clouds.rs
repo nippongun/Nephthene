@@ -174,6 +174,8 @@ pub(crate) fn drive(
         (e.enabled as u32 as f32, e.r0, e.r1, e.step_scale, e.detail_r0, e.detail_r1);
     let f = &wx.cfg.clouds.far_lod;
     (m.gpu.far_on, m.gpu.far_m, m.gpu.far_samples, m.gpu.far_detail) = (f.enabled as u32 as f32, f.start_m, f.samples.max(1) as f32, f.detail as u32 as f32);
+    let p = &wx.cfg.clouds.poster;
+    (m.gpu.poster, m.gpu.poster_edge, m.gpu.poster_aa_px, m.gpu.poster_lit_blur) = (p.enabled as u32, p.edge, p.aa_px, p.lit_blur);
 }
 
 /// Tileable cloud noise, `n`^3 RGBA8 (Schneider 2015). With `perlin` = Some(f): R is the base shape, Perlin fbm at

@@ -114,6 +114,13 @@ struct Clouds {
     far_detail: f32,
     // clouds.column_cover: 1 = coverage is the vertical cloud fraction (density_at), 0 = every voxel thresholded on its own (test switch).
     column_cover: u32,
+    // clouds.poster: 1 = the march writes the sun's share of the light (premultiplied) and the composite draws flat tones with a hard
+    // silhouette at resolved opacity poster_edge, ramped over poster_aa_px screen pixels (clouds_composite.wesl).
+    poster: u32,
+    poster_edge: f32,
+    poster_aa_px: f32,
+    // Radius (resolved-buffer texels) of the four taps the lit share is averaged over (0 = the one texel).
+    poster_lit_blur: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).

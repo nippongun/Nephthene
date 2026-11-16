@@ -318,6 +318,8 @@ pub struct Clouds {
     pub edge_lod: EdgeLod,
     /// Distant cloud LOD: past `start_m` the march takes a few long steps without detail instead of the horizon-boosted full march.
     pub far_lod: FarLod,
+    /// Flat poster clouds: a hard silhouette and flat tones from the sun's share of the light (off by default).
+    pub poster: Poster,
     /// Procedural noise textures.
     pub noise: CloudNoise,
 }
@@ -330,7 +332,7 @@ impl Default for Clouds {
             render_scale: 0.5, temporal_alpha: 0.1, shadow_res: 512, shadow_half_m: 10000.0, shadow_samples: 10, shadow_every: 4, shadow_strength: 1.0,
             shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
             enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, column_cover: true,
-            look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), noise: CloudNoise::default(),
+            look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), poster: Poster::default(), noise: CloudNoise::default(),
         }
     }
 }
@@ -398,6 +400,28 @@ pub struct FarLod {
 }
 impl Default for FarLod {
     fn default() -> Self { FarLod { enabled: false, start_m: 10000.0, samples: 8, detail: false } }
+}
+
+/// Flat poster clouds, for a host's painted look. The march then writes, in place of the cloud's light, the sun and moon's share of it
+/// (direct over direct plus sky ambient, by luminance), premultiplied by the opacity like the light, so the temporal resolve averages
+/// it with the opacity and both stay as steady as the shipped clouds. The composite thresholds the resolved opacity at full resolution
+/// (`edge`) with an edge ramp `aa_px` screen pixels wide, so the silhouette is hard yet smooth: thresholding the noisy single-frame
+/// march would crawl and boil. Colour: `vec3(lit share)`, from `poster_color` in clouds_composite.wesl, which a host replaces in the
+/// shader text to paint its own tones. Read every frame. Off by default (the look is unchanged); every value untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Poster {
+    pub enabled: bool,
+    /// Resolved opacity at the silhouette (0..1).
+    pub edge: f32,
+    /// Width of the silhouette's ramp in screen pixels (> 0).
+    pub aa_px: f32,
+    /// The lit share is averaged over four bilinear taps this many resolved-buffer texels out (0 = the one texel): each texel keeps
+    /// light-march noise, which a host's tone boundary would show as grain.
+    pub lit_blur: f32,
+}
+impl Default for Poster {
+    fn default() -> Self { Poster { enabled: false, edge: 0.5, aa_px: 1.0, lit_blur: 1.0 } }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -865,6 +889,13 @@ mod tests {
         assert!(e.step_scale > 0.0 && e.step_scale <= 1.0, "{e:?}");
         let c = Config::from_json(r#"{"clouds": {"edge_lod": {"enabled": true}}}"#).unwrap();
         assert!(c.clouds.edge_lod.enabled && c.clouds.edge_lod.r1 == e.r1);
+    }
+    #[test]
+    fn poster_is_off_by_default_and_partial_json_keeps_the_rest() {
+        let p = Poster::default();
+        assert!(!p.enabled && !Clouds::default().poster.enabled);
+        let c = Config::from_json(r#"{"clouds": {"poster": {"enabled": true}}}"#).unwrap();
+        assert!(c.clouds.poster.enabled && c.clouds.poster.edge == p.edge && c.clouds.poster.aa_px == p.aa_px);
     }
     #[test]
     fn far_lod_is_off_by_default_and_partial_json_keeps_the_rest() {

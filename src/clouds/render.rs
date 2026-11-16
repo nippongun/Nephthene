@@ -93,6 +93,10 @@ pub struct CloudGpu {
     pub far_on: f32, pub far_m: f32, pub far_samples: f32, pub far_detail: f32,
     /// clouds.column_cover (1 = coverage is the vertical cloud fraction; 0 = every voxel thresholded on its own, test red arm). See clouds_common.wesl `density_at`.
     pub column_cover: u32,
+    /// clouds.poster: on (1) / off (0), the resolved opacity at the silhouette, the silhouette's ramp in screen pixels. See clouds_composite.wesl.
+    pub poster: u32, pub poster_edge: f32, pub poster_aa_px: f32,
+    /// clouds.poster.lit_blur: radius (resolved-buffer texels) of the four taps the composite averages the lit share over.
+    pub poster_lit_blur: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
