@@ -1,5 +1,5 @@
-//! Cloud coverage gate G44 (headless; every shot is the `sky` example in `--shot` mode). Manual: `cargo test --release --test coverage --
-//! --ignored --nocapture --test-threads=1`. Metrics print before asserting.
+//! Cloud coverage gates G44 and G46 (headless; every shot is the `sky` example in `--shot` mode). Manual: `cargo test --release --test
+//! coverage -- --ignored --nocapture --test-threads=1`. Metrics print before asserting.
 //! G44: a coverage c puts cloud over about c of the sky seen from straight below. That vertical cloud fraction is what a coverage
 //! means; a low view toward the horizon sees more, because it also looks at the clouds' sides.
 //! Scene: pose `zenith` (straight up, 20 deg across), the layer raised by 80 km so that the narrow cone spans about 30 km of it with
@@ -9,6 +9,9 @@
 //! the resolve only spread opacity, they do not change its mean.
 //! Red arm: `clouds.column_cover=false` thresholds every voxel of the 3D base shape on its own (the old rule): a column through the
 //! layer crosses several unrelated noise cells, so about twice the asked share of columns holds cloud.
+//! G46: the cover cycle (`map.cover_cycle`) moves the map's coverage with the clock: the same probe over a uniform map, at three hours
+//! of a table that asks for three swept coverages, reads each hour's own. Red arm: `map.cover_cycle.enabled=false` (the map as it is
+//! at every hour). A coverage override is taken as given, cycle or not.
 mod common;
 use common::*;
 
@@ -53,8 +56,15 @@ fn readout_selftest() {
 /// (mean opacity, brightest grey level) of the zenith probe at coverage `cov` plus `sets`.
 fn zenith(label: &str, cov: f32, sets: &[&str]) -> (f32, f32) {
     let c = format!("clouds.coverage_override={cov}");
+    let mut all = vec![c.as_str()];
+    all.extend(sets);
+    zenith_at(label, "12", &all)
+}
+
+/// (mean opacity, brightest grey level) of the zenith probe at `hour` with `sets`.
+fn zenith_at(label: &str, hour: &str, sets: &[&str]) -> (f32, f32) {
     // ponytail: test geometry, not a look. 80 km up puts about 30 km of layer inside the 20 deg cone; max_distance_m only has to reach it.
-    let mut args = vec!["--hour", "12", "--set", &c, "--set", "clouds.debug_view=4", "--set", "clouds.bottom_m=81500", "--set", "clouds.top_m=86000",
+    let mut args = vec!["--hour", hour, "--set", "clouds.debug_view=4", "--set", "clouds.bottom_m=81500", "--set", "clouds.top_m=86000",
         "--set", "clouds.max_distance_m=300000", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false"];
     for s in sets { args.extend(["--set", *s]); }
     let im = still(label, "zenith", &args);
@@ -89,4 +99,31 @@ fn g44_coverage_is_the_vertical_cloud_fraction() {
     if on.windows(2).any(|w| w[1].0 <= w[0].0) { f.push("fraction does not rise with coverage".into()); }
     if wrong(&red).is_empty() { f.push("red arm decodes every coverage too: the gate cannot fail".into()); }
     finish("G44", f);
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g46_cover_cycle_moves_the_coverage_with_the_clock() {
+    // A uniform map at 0.3 and a one-row table (the same day all year) that asks for 0.11 at 9 h, 0.3 at 12 h and 0.6 at 15 h, with
+    // the map's own 0.3 as its reference. The allowance is G44's: each hour's fraction must lie nearer to the coverage its table
+    // cell asks for than to any other swept one.
+    let sweep = [0.0f32, 0.11, 0.3, 0.6, 1.0];
+    let hours = [("9", 0.11f32), ("12", 0.3), ("15", 0.6)];
+    let map = ["map.default_coverage=0.3", "map.default_coverage_swing=0.0", r#"map.cover_cycle={"enabled":true,"hours":[9,12,15],"table":[[0.11,0.3,0.6]],"reference":0.3}"#];
+    let arm = |tag: &str, more: &[&str]| -> Vec<f32> {
+        hours.iter().map(|(h, _)| { let sets: Vec<&str> = map.iter().chain(more).copied().collect(); zenith_at(&format!("g46_{tag}_{h}"), h, &sets).0 }).collect()
+    };
+    let on = arm("on", &[]);
+    let red = arm("red", &["map.cover_cycle.enabled=false"]);
+    // An override is the coverage, whatever the cycle says: 0.3 at 15 h, where the table doubles the map.
+    let fixed = arm("override", &["clouds.coverage_override=0.3"])[2];
+    let row = |v: &[f32]| v.iter().zip(hours).map(|(f, (h, c))| format!("{h} h (table {c}) -> {f:.3}")).collect::<Vec<_>>().join(", ");
+    println!("G46 vertical cloud fraction over a 0.3 map by hour: cycle on {}; red arm (cycle off) {}; override 0.3 at 15 h -> {fixed:.3}", row(&on), row(&red));
+    let wrong = |v: &[f32]| v.iter().zip(hours).filter(|(f, (_, c))| decode(**f, &sweep) != *c).map(|(f, (h, c))| format!("{h} h asks {c}, reads {f:.3}")).collect::<Vec<_>>();
+    let mut f = vec![];
+    if !wrong(&on).is_empty() { f.push(format!("fraction nearer to another swept coverage than its table cell: {}", wrong(&on).join(", "))); }
+    if on.windows(2).any(|w| w[1] <= w[0]) { f.push("fraction does not rise with the table".into()); }
+    if decode(fixed, &sweep) != 0.3 { f.push(format!("the override 0.3 reads {fixed:.3} under the cycle: the cycle scaled it")); }
+    if wrong(&red).is_empty() { f.push("red arm reads the table too: the gate cannot fail".into()); }
+    finish("G46", f);
 }

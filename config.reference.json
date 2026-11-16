@@ -160,7 +160,13 @@
       0.0,
       0.0
     ],
-    "static_gpu": false
+    "static_gpu": false,
+    "cover_cycle": {
+      "enabled": false,
+      "hours": [],
+      "table": [],
+      "reference": 1.0
+    }
   },
   "clouds": {
     "bottom_m": 1500.0,

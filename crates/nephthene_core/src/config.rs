@@ -238,12 +238,36 @@ pub struct MapCfg {
     pub start_shift_m: [f32; 2],
     /// Test red arm: the clouds keep the unshifted map while the weather here moves with it (clouds and rain disagree).
     pub static_gpu: bool,
+    /// Cloud cover through the day and the year, over the map (off by default).
+    pub cover_cycle: CoverCycle,
+}
+
+/// Cloud cover through the day and the year (`nephthene_core::cycle`, docs/weather_map.md). The coverage read from the map, with the
+/// terrain's share, is multiplied by `table`(time of year, hour) / `reference` and clamped to 1. `clouds.coverage_override` and storm
+/// cells are not scaled.
+/// `table` has one row per equal part of the year, the first part starting on day 1 (12 rows are months), and each row has one value
+/// per entry of `hours`. Values are linear between the middles of the parts and between the hours, round the year and round midnight.
+/// `reference` is the map coverage of the place the table describes: the table then holds that place's mean cover as measured
+/// (a station's sky cover by month and hour), that place gets it, and every other place keeps its ratio to it. With `reference` 1
+/// the table is the multiplier itself. Off, or with an empty table, the map is left as it is. No default table: untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct CoverCycle {
+    pub enabled: bool,
+    /// Hours of the day the columns of `table` stand at: ascending, within 0..24.
+    pub hours: Vec<f32>,
+    pub table: Vec<Vec<f32>>,
+    pub reference: f32,
+}
+impl Default for CoverCycle {
+    fn default() -> Self { CoverCycle { enabled: false, hours: Vec::new(), table: Vec::new(), reference: 1.0 } }
 }
 impl Default for MapCfg {
     fn default() -> Self {
         MapCfg { world_offset_m: [0.0, 0.0], default_px: 64, default_extent_m: 200_000.0, default_coverage: 0.45, default_coverage_swing: 0.2,
                  default_precip: 0.0, default_type: 0.6, default_dust: 0.1, default_cycles: [1.0, 1.0], default_phase: [0.4, 1.1],
-                 default_blob: [0.7, 0.3, 0.25], advect: 1.0, wrap: true, start_shift_m: [0.0, 0.0], static_gpu: false }
+                 default_blob: [0.7, 0.3, 0.25], advect: 1.0, wrap: true, start_shift_m: [0.0, 0.0], static_gpu: false,
+                 cover_cycle: CoverCycle::default() }
     }
 }
 

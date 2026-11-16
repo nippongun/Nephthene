@@ -51,7 +51,7 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
     let sr = &cfg.storms.render;
     assert!(!(cfg.map.wrap && c.background.is_some()), "map.wrap repeats the map, so clouds.background (the weather outside it) never applies: unset one");
     let gpu = CloudGpu {
-        coverage_override: c.coverage_override.unwrap_or(-1.0), precip_override: -1.0,
+        coverage_override: c.coverage_override.unwrap_or(-1.0), precip_override: -1.0, cov_scale: wx.cover_scale,
         debug: c.debug_view,
         map_origin: Vec2::new(map.min_x, map.max_z), map_size: Vec2::new(map.size_x, map.size_z), world_offset: Vec2::from(cfg.map.world_offset_m),
         bottom: c.bottom_m, top: c.top_m, base_tile: c.base_tile_m, detail_tile: c.detail_tile_m, detail_strength: c.detail_strength,
@@ -150,6 +150,8 @@ pub(crate) fn drive(
     if let Some((l, t)) = moon.iter().next() { (m.gpu.moon_dir, m.gpu.moon_color) = body(l, t); }
     // Upwind is where the noise comes from: sampling at p - drift moves the shapes downwind.
     m.gpu.wind = -*drift;
+    // The map's coverage under the cover cycle (map.cover_cycle), the same value `here` was read with this frame.
+    m.gpu.cov_scale = wx.cover_scale;
     // The clouds read the advected map (map.static_gpu, the test red arm, keeps the unshifted one).
     let shift = if wx.cfg.map.static_gpu { Vec2::ZERO } else { wx.map_shift };
     m.gpu.world_offset = Vec2::from(wx.cfg.map.world_offset_m) - shift;

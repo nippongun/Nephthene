@@ -121,6 +121,8 @@ struct Clouds {
     poster_aa_px: f32,
     // Radius (resolved-buffer texels) of the four taps the lit share is averaged over (0 = the one texel).
     poster_lit_blur: f32,
+    // map.cover_cycle: the map's coverage is multiplied by this (cloud cover through the day and the year; 1 = the map as it is).
+    cov_scale: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).
@@ -250,7 +252,9 @@ fn tower_depth(u: Clouds, kind: f32) -> f32 {
 fn density_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>, ns: sampler, map_tex: texture_2d<f32>, ms: sampler,
               oro_tex: texture_2d<f32>, os: sampler, xz: vec2<f32>, alt: f32, h_shell: f32, detail: bool, mean_erode: bool) -> f32 {
     let m = map_sample(u, map_tex, ms, oro_tex, os, xz);
-    var cov = select(m.r, u.coverage_override, u.coverage_override >= 0.0);
+    // The map's coverage (with the terrain's share) follows the cover cycle, clamped like nephthene_core::cycle::scaled; an override is
+    // taken as given.
+    var cov = select(min(m.r * u.cov_scale, 1.0), u.coverage_override, u.coverage_override >= 0.0);
     let p = vec3(xz.x + u.wind.x, alt, xz.y + u.wind.y);
     // Towers: the base shape sees a vertically squashed altitude (one coherent column per blob).
     let tower = u.tower_d.x > 0.0;

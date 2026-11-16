@@ -97,6 +97,8 @@ pub struct CloudGpu {
     pub poster: u32, pub poster_edge: f32, pub poster_aa_px: f32,
     /// clouds.poster.lit_blur: radius (resolved-buffer texels) of the four taps the composite averages the lit share over.
     pub poster_lit_blur: f32,
+    /// map.cover_cycle: what the map's coverage is multiplied by now (`Weather.cover_scale`; 1 = the map as it is). See clouds_common.wesl `density_at`.
+    pub cov_scale: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
