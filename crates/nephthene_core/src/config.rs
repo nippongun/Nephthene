@@ -307,6 +307,11 @@ pub struct Clouds {
     /// base beyond max_distance, just above the horizon from low cameras): transmittance above 1, a white strip with black dots on
     /// the horizon under distant storm cells.
     pub storm_step_opacity: bool,
+    /// Coverage is the vertical cloud fraction: a column holds cloud only where the base shape at one reference level (the middle of
+    /// the type's full-density band) passes the coverage threshold, and nowhere denser than there. Test switch (red arm): false
+    /// thresholds every voxel of the 3D base shape on its own, so a column through the layer crosses several unrelated noise cells
+    /// and far more of them hold cloud than the coverage asks for.
+    pub column_cover: bool,
     /// Look constants that were shader literals.
     pub look: CloudLook,
     /// Fewer march steps and less detail toward the screen edges (off by default).
@@ -324,7 +329,7 @@ impl Default for Clouds {
             light_first_m: 25.0, light_far_m: 1500.0, max_distance_m: 90000.0, wind_scale: 1.0, light_gain: 2.0, shoulder: 1.0, shoulder_limit: 1.7,
             render_scale: 0.5, temporal_alpha: 0.1, shadow_res: 512, shadow_half_m: 10000.0, shadow_samples: 10, shadow_every: 4, shadow_strength: 1.0,
             shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
-            enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true,
+            enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, column_cover: true,
             look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), noise: CloudNoise::default(),
         }
     }

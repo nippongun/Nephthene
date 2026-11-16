@@ -205,6 +205,7 @@
     "over_terrain": true,
     "depth_nearest": true,
     "storm_step_opacity": true,
+    "column_cover": true,
     "look": {
       "cov_boost": 1.5,
       "tower_vsq": 0.3,

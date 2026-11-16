@@ -112,6 +112,8 @@ struct Clouds {
     far_samples: f32,
     // 1 = the far steps keep the detail erosion, 0 = base shape only.
     far_detail: f32,
+    // clouds.column_cover: 1 = coverage is the vertical cloud fraction (density_at), 0 = every voxel thresholded on its own (test switch).
+    column_cover: u32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).
@@ -146,12 +148,16 @@ fn phase(c: f32, k: f32) -> f32 {
 }
 
 // Cloud type sets the density-height profile (untuned): 0 stratus is thin with a flat base and a hard top, 0.5 cumulus has a
-// flat base and a long soft round top, 1 cumulonimbus fills the layer with a firmer base.
-fn gradient(h: f32, kind: f32) -> f32 {
+// flat base and a long soft round top, 1 cumulonimbus fills the layer with a firmer base. As height fractions (x, y, z): the
+// profile rises 0 -> 1 up to x, holds 1 up to y (the full-density band), and falls to 0 at z.
+fn profile(kind: f32) -> vec3<f32> {
     let top = mix(0.22, 1.0, kind);
     let soft = sin(kind * PI);
-    let rise = mix(0.03, 0.07, soft);
-    return smoothstep(0.0, rise, h) * (1.0 - smoothstep(top * mix(0.75, 0.25, soft), top, h));
+    return vec3(mix(0.03, 0.07, soft), top * mix(0.75, 0.25, soft), top);
+}
+fn gradient(h: f32, kind: f32) -> f32 {
+    let b = profile(kind);
+    return smoothstep(0.0, b.x, h) * (1.0 - smoothstep(b.y, b.z, h));
 }
 
 // Per-pixel white hash (PCG): a base value per pixel, stepped by the golden ratio per VISIT of that pixel (HZD 4x4: one visit per 16 frames,
@@ -194,8 +200,9 @@ fn air_segment(r: f32, mu: f32, t: f32, guard: u32) -> vec3<f32> {
 }
 
 // Base shape 0..1 (uniform): the 128^3 Perlin-Worley tile sampled at two incommensurate scales, the second rotated 37 deg about
-// the vertical and offset, so no period shows. The mean of two uniforms is triangular; its CDF restores a uniform value so
-// coverage c still covers a fraction c of the sky (untuned rotation and offset).
+// the vertical and offset, so no period shows. The mean of two uniforms is triangular; its CDF restores a uniform value, so a
+// threshold at 1 - c passes a fraction c of any one level (untuned rotation and offset). Of one level only: a column through the
+// layer crosses several unrelated cells of this 3D field, so thresholding each voxel covers far more than c of the sky (density_at).
 fn base_shape_at(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>) -> f32 {
     let a = textureSampleLevel(base_tex, ns, p / u.base_tile, 0.0).r;
     let q = vec3(0.7986 * p.x - 0.6018 * p.z, p.y, 0.6018 * p.x + 0.7986 * p.z) + vec3(3170.0, 910.0, 5230.0);
@@ -247,13 +254,28 @@ fn density_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>,
     let bs_col = base_shape_at(u, base_tex, ns, pb);
     var bs = bs_col;
     if tower { bs = mix(bs_col, base_shape_at(u, base_tex, ns, p), u.tower_billow); }
-    let lo = 1.0 - min(cov * u.cov_boost, 1.0);
+    // The share of one level the threshold should pass (erosion then eats the thin edge, hence cov_boost). Above 1 the threshold is 0.
+    let want = cov * u.cov_boost;
+    let lo = 1.0 - min(want, 1.0);
     // Tier-2 towers (plan 5.1): the column's depth is the type's curve times sqrt(blob strength); the height fraction is relative to it.
     var h = h_shell;
     if tower {
     if tower { h = (alt - u.bottom) / max(tower_depth(u, m.b) * sqrt(saturate((bs_col - lo) / max(1.0 - lo, 1e-4))), 50.0); }
     }
     var c = saturate(remap(bs * gradient(h, m.b), lo, 1.0, 0.0, 1.0));
+    // Coverage is the vertical cloud fraction (clouds.column_cover). The base shape is uniform per level, so the threshold passes the
+    // asked share of ONE level; taken per voxel, a column holds cloud wherever any of its levels passes, which is far more of the sky.
+    // So one level decides for the whole column: the middle of the type's full-density band, where the profile is 1. A column whose
+    // shape there is under the threshold is clear. The others keep the 3D shape, capped at that level's value: the profile then
+    // closes the cloud over its footprint as a dome, and the density falls to 0 at the footprint's edge. The share asked for beyond a
+    // whole level (want > 1, the threshold already 0) lifts the cap instead, so the deck closes as coverage goes to 1. The level is
+    // looked up only where this voxel passes the threshold itself, so clear air costs what it did.
+    if u.column_cover != 0u && c > 0.0 {
+        let band = profile(m.b);
+        let level = base_shape_at(u, base_tex, ns, vec3(p.x, u.bottom + 0.5 * (band.x + band.y) * (u.top - u.bottom), p.z));
+        if level <= lo { return 0.0; }
+        c = saturate(remap(min(bs, level + max(want - 1.0, 0.0)) * gradient(h, m.b), lo, 1.0, 0.0, 1.0));
+    }
     h = saturate(h);
     if detail && c > 0.0 {
         // Curl-like warp (untuned): a coarse Worley lookup displaces the detail lookup, so erosion swirls rather than tiles.

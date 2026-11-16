@@ -91,6 +91,8 @@ pub struct CloudGpu {
     pub depth_nearest: u32,
     /// clouds.far_lod: on (1) / off (0), start distance (m), long steps across the far part. See clouds_march.wesl.
     pub far_on: f32, pub far_m: f32, pub far_samples: f32, pub far_detail: f32,
+    /// clouds.column_cover (1 = coverage is the vertical cloud fraction; 0 = every voxel thresholded on its own, test red arm). See clouds_common.wesl `density_at`.
+    pub column_cover: u32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
