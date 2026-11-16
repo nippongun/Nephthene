@@ -1,26 +1,57 @@
 //! Cloud cover through the day and the year (config `map.cover_cycle`): one multiplier on the weather map's coverage, read from a
 //! table by time of year and hour of day. Pure. The plugin keeps it as `Weather.cover_scale` for the clouds and the weather at the
-//! camera; `air::Field` reads it for each hour it steps over.
-use crate::config::CoverCycle;
+//! camera; `air::Field` reads it for each hour it steps over. The cloud layer's base and depth follow tables read the same way
+//! (config `clouds.layer_cycle`, `layer`; the plugin keeps it as `Weather.cloud_layer`).
+use crate::config::{Clouds, CoverCycle, LayerCycle};
 
 // ponytail: a 365-day year, the same as `declination`; a leap day would move a row's middle by a quarter of a day.
 const YEAR_DAYS: f32 = 365.0;
+
+/// Why a non-empty `table` over `hours` cannot be read, if it cannot: rows of one value per hour, each value passing `ok` (`what` says
+/// what it must be).
+fn check_table(hours: &[f32], table: &[Vec<f32>], ok: impl Fn(f32) -> bool, what: &str) -> Result<(), String> {
+    if hours.is_empty() { return Err("a table needs `hours`".into()); }
+    if !hours.iter().all(|h| (0.0..24.0).contains(h)) || !hours.windows(2).all(|w| w[0] < w[1]) {
+        return Err(format!("hours {hours:?} must ascend within 0..24"));
+    }
+    for (i, row) in table.iter().enumerate() {
+        if row.len() != hours.len() { return Err(format!("row {i} has {} values for {} hours", row.len(), hours.len())); }
+        if !row.iter().all(|v| v.is_finite() && ok(*v)) { return Err(format!("row {i} {row:?}: {what}")); }
+    }
+    Ok(())
+}
 
 impl CoverCycle {
     /// Why the table cannot be read, if it cannot. An empty table is fine (it leaves the map as it is).
     pub fn check(&self) -> Result<(), String> {
         if self.table.is_empty() { return Ok(()); }
-        if self.hours.is_empty() { return Err("a table needs `hours`".into()); }
-        if !self.hours.iter().all(|h| (0.0..24.0).contains(h)) || !self.hours.windows(2).all(|w| w[0] < w[1]) {
-            return Err(format!("hours {:?} must ascend within 0..24", self.hours));
-        }
-        for (i, row) in self.table.iter().enumerate() {
-            if row.len() != self.hours.len() { return Err(format!("row {i} has {} values for {} hours", row.len(), self.hours.len())); }
-            if !row.iter().all(|v| v.is_finite() && *v >= 0.0) { return Err(format!("row {i} {row:?}: cover is a number, 0 or above")); }
-        }
+        check_table(&self.hours, &self.table, |v| v >= 0.0, "cover is a number, 0 or above")?;
         if !(self.reference.is_finite() && self.reference > 0.0) { return Err(format!("reference {} must be above 0", self.reference)); }
         Ok(())
     }
+}
+
+impl LayerCycle {
+    /// Why the tables cannot be read, if they cannot. Both empty is fine (the layer is `clouds.bottom_m`..`clouds.top_m`).
+    pub fn check(&self) -> Result<(), String> {
+        if self.bottom_m.is_empty() && self.depth_m.is_empty() { return Ok(()); }
+        if self.bottom_m.len() != self.depth_m.len() {
+            return Err(format!("bottom_m has {} rows and depth_m {}: the tables share one shape", self.bottom_m.len(), self.depth_m.len()));
+        }
+        check_table(&self.hours, &self.bottom_m, |v| v >= 0.0, "a base is a height, 0 or above").map_err(|e| format!("bottom_m: {e}"))?;
+        check_table(&self.hours, &self.depth_m, |v| v > 0.0, "a depth is above 0").map_err(|e| format!("depth_m: {e}"))
+    }
+}
+
+/// A table's value at `hour` of `day_of_year`: rows are equal parts of the year, each standing at its middle; linear between rows and
+/// between hours, round the year and round midnight. The table is non-empty and passed `check_table`.
+fn table_at(hours: &[f32], table: &[Vec<f32>], day_of_year: f32, hour: f32) -> f32 {
+    let n = table.len();
+    // Row i covers the i-th of n equal parts of the year and stands at the middle of it.
+    let y = ((day_of_year - 1.0) / YEAR_DAYS).rem_euclid(1.0) * n as f32 - 0.5;
+    let row = |i: f32| at_hour(hours, &table[(i as i64).rem_euclid(n as i64) as usize], hour);
+    let (lo, hi) = (row(y.floor()), row(y.floor() + 1.0));
+    lo + (hi - lo) * (y - y.floor())
 }
 
 /// A row's value at `hour`: linear between the hours it is given at, round midnight.
@@ -38,12 +69,17 @@ fn at_hour(hours: &[f32], row: &[f32], hour: f32) -> f32 {
 /// off, its table is empty, or the table cannot be read (`CoverCycle::check`; the plugin refuses such a config at start).
 pub fn cover_scale(c: &CoverCycle, day_of_year: f32, hour: f32) -> f32 {
     if !c.enabled || c.table.is_empty() || c.check().is_err() { return 1.0; }
-    let n = c.table.len();
-    // Row i covers the i-th of n equal parts of the year and stands at the middle of it.
-    let y = ((day_of_year - 1.0) / YEAR_DAYS).rem_euclid(1.0) * n as f32 - 0.5;
-    let row = |i: f32| at_hour(&c.hours, &c.table[(i as i64).rem_euclid(n as i64) as usize], hour);
-    let (lo, hi) = (row(y.floor()), row(y.floor() + 1.0));
-    (lo + (hi - lo) * (y - y.floor())) / c.reference
+    table_at(&c.hours, &c.table, day_of_year, hour) / c.reference
+}
+
+/// The cloud layer `[bottom, top]` (m above the ground) at `hour` of `day_of_year`: `clouds.layer_cycle`'s base and base + depth, or
+/// exactly `clouds.bottom_m`, `clouds.top_m` when the cycle is off, its tables are empty, or they cannot be read (`LayerCycle::check`;
+/// the plugin refuses such a config at start).
+pub fn layer(c: &Clouds, day_of_year: f32, hour: f32) -> [f32; 2] {
+    let l = &c.layer_cycle;
+    if !l.enabled || l.bottom_m.is_empty() || l.check().is_err() { return [c.bottom_m, c.top_m]; }
+    let b = table_at(&l.hours, &l.bottom_m, day_of_year, hour);
+    [b, b + table_at(&l.hours, &l.depth_m, day_of_year, hour)]
 }
 
 /// The map's coverage `cov` under the multiplier `scale`: clamped to 1 (a deck cannot be more than closed).
@@ -139,6 +175,66 @@ mod tests {
         for b in &bad {
             assert!(b.check().is_err(), "accepted {b:?}");
             assert_eq!(cover_scale(b, 100.0, 12.0), 1.0, "scaled by a table it cannot read: {b:?}");
+        }
+    }
+
+    /// Two halves of the year by two hours; every value differs, so a wrong cell or a swapped table shows.
+    fn layers() -> Clouds {
+        Clouds { layer_cycle: LayerCycle { enabled: true, hours: vec![6.0, 18.0],
+            bottom_m: vec![vec![800.0, 1600.0], vec![2000.0, 3000.0]], depth_m: vec![vec![500.0, 900.0], vec![1200.0, 4000.0]] }, ..Clouds::default() }
+    }
+
+    #[test]
+    fn layer_off_or_empty_is_the_configured_layer() {
+        let c = Clouds::default();
+        let still = |c: &Clouds| [1.0f32, 100.0, 200.0, 365.0].iter().all(|d| [0.0f32, 5.5, 12.0, 23.9].iter().all(|h| layer(c, *d, *h) == [c.bottom_m, c.top_m]));
+        assert!(still(&c), "the default cycle moves the layer");
+        let mut off = layers();
+        off.layer_cycle.enabled = false;
+        assert!(still(&off), "a cycle that is switched off moves the layer");
+        let mut empty = Clouds::default();
+        empty.layer_cycle.enabled = true;
+        assert!(still(&empty), "switched on without tables moves the layer");
+    }
+
+    #[test]
+    fn layer_cells_come_back_at_their_own_time_and_move_with_the_clock() {
+        let c = layers();
+        let l = &c.layer_cycle;
+        for i in 0..2 {
+            for (j, h) in l.hours.iter().enumerate() {
+                let [b, t] = layer(&c, mid(i, 2), *h);
+                let (wb, wt) = (l.bottom_m[i][j], l.bottom_m[i][j] + l.depth_m[i][j]);
+                // 0.5 m: f32 rounding of the day's place in the year, times a span of metres.
+                assert!((b - wb).abs() < 0.5 && (t - wt).abs() < 0.5, "part {i} hour {h}: want [{wb}, {wt}], read [{b}, {t}]");
+            }
+        }
+        // Both tables rise from 6 h to 18 h in each part: the base and the top climb through the day, and fall back overnight.
+        let day: Vec<[f32; 2]> = (0..=24).map(|k| layer(&c, mid(1, 2), 6.0 + k as f32 * 0.5)).collect();
+        assert!(day.windows(2).all(|w| w[1][0] > w[0][0] && w[1][1] > w[0][1]), "not rising 6 h to 18 h: {day:?}");
+        let night: Vec<[f32; 2]> = (0..=24).map(|k| layer(&c, mid(1, 2), 18.0 + k as f32 * 0.5)).collect();
+        assert!(night.windows(2).all(|w| w[1][0] < w[0][0] && w[1][1] < w[0][1]), "not falling 18 h to 6 h: {night:?}");
+        // The top is always above the base.
+        assert!((0..96).all(|k| { let [b, t] = layer(&c, 1.0 + k as f32 * 3.8, k as f32 * 0.25); t > b }));
+    }
+
+    #[test]
+    fn a_layer_table_that_cannot_be_read_is_refused_and_moves_nothing() {
+        assert_eq!(layers().layer_cycle.check(), Ok(()));
+        assert_eq!(LayerCycle::default().check(), Ok(()));
+        let with = |f: fn(&mut LayerCycle)| { let mut c = layers(); f(&mut c.layer_cycle); c };
+        let bad = [
+            with(|l| l.depth_m.pop().map(drop).unwrap_or(())),       // the tables' shapes differ
+            with(|l| l.depth_m.clear()),                              // a base without a depth
+            with(|l| l.hours = vec![6.0]),                            // rows longer than the hours
+            with(|l| l.hours = vec![18.0, 6.0]),                      // hours out of order
+            with(|l| l.bottom_m[0][0] = -1.0),
+            with(|l| l.depth_m[1][1] = 0.0),                          // no depth is no layer
+            with(|l| l.depth_m[0][1] = f32::NAN),
+        ];
+        for b in &bad {
+            assert!(b.layer_cycle.check().is_err(), "accepted {:?}", b.layer_cycle);
+            assert_eq!(layer(b, 100.0, 12.0), [b.bottom_m, b.top_m], "moved by tables it cannot read: {:?}", b.layer_cycle);
         }
     }
 }

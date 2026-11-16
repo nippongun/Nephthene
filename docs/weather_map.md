@@ -74,6 +74,20 @@ most places have a cloudy and a clear season. A painted map holds one value per 
   upgrade (see Open).
 - There is no default table: the numbers belong to the host's place. `map.cover_cycle.enabled` is a panel toggle.
 
+### Cloud base and depth (`clouds.layer_cycle`)
+
+Cloud bases rise through a dry afternoon and sit low on winter mornings, and convective clouds are shallow in one season and
+towering in another. `clouds.layer_cycle` gives the layer a base and a depth by time of year and hour: the layer runs from
+`bottom_m`(t) to `bottom_m`(t) + `depth_m`(t) instead of `clouds.bottom_m`..`clouds.top_m` (`core::cycle::layer`, kept as
+`Weather.cloud_layer`, written to the cloud uniform's `bottom` and `top` every frame).
+- Both tables have `map.cover_cycle`'s shape and are read the same way (parts of the year by `hours`, linear, round the year and
+  midnight). A host fills them from measurements: ceilometer bases (lowest reported layer) and sounding depths (a lifted parcel's
+  LCL to its equilibrium level). The cloud type's height profile still decides how much of the layer a cloud fills.
+- Off (the default), or with empty tables, the layer is exactly `clouds.bottom_m`..`clouds.top_m` and the picture is unchanged.
+  Tables that cannot be read (shapes differ, a base below 0, a depth of 0) stop the plugin at start (`LayerCycle::check`).
+- Read with it: the cloud march, the shadow cookie (its sample count follows the depth), the rain shafts and the air's cloud
+  shadow (`occ_cloud_y`). Storm cells keep their own heights. `clouds.layer_cycle.enabled` is a panel toggle.
+
 ## Gates
 
 | Gate | Claim | Red arm | Budget |
@@ -81,6 +95,7 @@ most places have a cloudy and a clear season. A painted map holds one value per 
 | `map_tests::map_rides_the_mean_wind` (core, automatic) | After 600 game seconds of gusting wind, taken through the plugin's own path (`map_wind`), the weather seen at a point is seen where the mean wind carried it (a sign flip in `map_wind` fails it) | `map.advect` 0 | 1 m (one texel of the built-in map is 3.1 km) |
 | `map_tests::wrap_tiles_the_map` (core, automatic) | One period away reads the same weather; the seam reads the mean of the edge texels; a wrapped shift stays in one period | `map.wrap` false | 1e-4 (f32 rounding) |
 | `cycle::tests` (core, automatic) | Off or empty is exactly 1 (a cover comes back bit for bit); each table cell comes back at its own time; the value rises and falls with the table through the day and the year, round midnight and the year's end; an unreadable table is refused and scales nothing | cycle off (the first test is that arm) | f32 rounding (1e-5) |
+| `cycle::tests::layer_*` (core, automatic) | Off or empty is exactly `clouds.bottom_m`..`clouds.top_m`; each base and base + depth cell comes back at its own time; base and top rise and fall with the tables through the day; unreadable tables are refused and move nothing | cycle off (the first test is that arm) | 0.5 m (f32 rounding of the day's place in the year, times metres) |
 | `air::tests::the_cover_cycle_shades_the_air` (core, automatic) | The air field reads the cycled cover: under x3 the afternoon is cooler than under the map's own cover, under x0 warmer; x1 leaves the field bit for bit | cycle off | none: an order, and an equality |
 | G46 (`tests/coverage.rs`, manual render gate) | The clouds read the cycled coverage: over a uniform 0.3 map, a table asking for 0.11, 0.3 and 0.6 at 9, 12 and 15 h puts each hour's vertical cloud fraction nearest its own coverage; an override of 0.3 stays 0.3 at 15 h | `map.cover_cycle.enabled=false` (every hour reads the map's 0.3) | G44's: nearer to its own swept coverage than to any other |
 | G22 (`tests/weather.rs`, manual render gate) | The clouds and the weather here ride the same shifted map: shifting the map by S renders the same sky as moving the world offset by -S, and both differ from the unshifted sky | `map.static_gpu` (the clouds keep the unshifted map) | shift vs offset <= run-to-run noise + 0.5 levels; shift vs unshifted >= 5 levels (a visible cover change); CPU coverage equal within print rounding |

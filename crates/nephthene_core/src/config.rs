@@ -344,6 +344,8 @@ pub struct Clouds {
     pub far_lod: FarLod,
     /// Flat poster clouds: a hard silhouette and flat tones from the sun's share of the light (off by default).
     pub poster: Poster,
+    /// The layer's base and depth through the day and the year, instead of `bottom_m` and `top_m` (off by default).
+    pub layer_cycle: LayerCycle,
     /// Procedural noise textures.
     pub noise: CloudNoise,
 }
@@ -356,7 +358,7 @@ impl Default for Clouds {
             render_scale: 0.5, temporal_alpha: 0.1, shadow_res: 512, shadow_half_m: 10000.0, shadow_samples: 10, shadow_every: 4, shadow_strength: 1.0,
             shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
             enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, column_cover: true,
-            look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), poster: Poster::default(), noise: CloudNoise::default(),
+            look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), poster: Poster::default(), layer_cycle: LayerCycle::default(), noise: CloudNoise::default(),
         }
     }
 }
@@ -446,6 +448,25 @@ pub struct Poster {
 }
 impl Default for Poster {
     fn default() -> Self { Poster { enabled: false, edge: 0.5, aa_px: 1.0, lit_blur: 1.0 } }
+}
+
+/// The cloud layer's base and depth through the day and the year (`nephthene_core::cycle::layer`, docs/weather_map.md): the layer
+/// runs from `bottom_m`(time) to `bottom_m`(time) + `depth_m`(time) instead of `clouds.bottom_m`..`clouds.top_m`. Both tables are read
+/// like `map.cover_cycle`'s: one row per equal part of the year (12 rows are months), one value per entry of `hours`, linear between
+/// them, round the year and round midnight; they have the same shape. Cloud bases follow the hour and the season (a dry afternoon
+/// lifts them, a winter morning lowers them) and so does the depth of the clouds, so a host with measured bases (ceilometer reports)
+/// and depths (soundings) puts them here. Off, or with empty tables, the layer is `clouds.bottom_m`..`clouds.top_m`. Storm cells keep
+/// their own heights. No default tables: untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct LayerCycle {
+    pub enabled: bool,
+    /// Hours of the day the columns stand at: ascending, within 0..24.
+    pub hours: Vec<f32>,
+    /// Cloud base above the ground (m, 0 or above).
+    pub bottom_m: Vec<Vec<f32>>,
+    /// Layer depth from the base to the top (m, above 0).
+    pub depth_m: Vec<Vec<f32>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
