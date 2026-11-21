@@ -180,19 +180,19 @@ Noise floor: renders are deterministic, so a repeat is 0 by construction; the gr
 - **A**: white sunlit lobes (p95 220-239), grey-lavender shaded sides, bases mid grey-blue (RGB 97, 102, 123 under a sky_up base, min luma 85); no bands or blotch in the
   crops; edges 4.3 px; hp std 0.6-1.5, visible only as fine stipple on far lobes.
 - **B**: flat white tops (p50 219-241 east and up), shaded bodies light grey (RGB 125, 126, 138 at the sky_up base, min luma 98: not dark), blue cast gone (blue-red about 0);
-  band crop smooth; the blotch crop has no dark blotch but dithered speckle on the small cloud bits in the gap (2 taps); edges 3.8-4.2 px; hp std 0.5-1.8.
-- **C**: darker bases than B only at coverage 0.7 (p5 110-117); sky_up base RGB 106, 109, 127 (min luma 79), slate not black; sharpest outlines of A-C (3.4 px); no dark blotch in its crop (a little stipple at x 20-70 y 140-190 of it);
+  band crop smooth; the blotch crop (x 720-820 y 60-150) is not clean: a dark blotch at min luma 159 and dithered speckle on the small cloud bits in the gap (2 taps); edges 3.8-4.2 px; hp std 0.5-1.8.
+- **C**: darker bases than B only at coverage 0.7 (p5 110-117); sky_up base RGB 106, 109, 127 (min luma 79), slate not black; sharpest outlines of A-C (3.4 px); a dark blotch in its crop (p5 144 against a median of 209) beside a little stipple at x 20-70 y 140-190 of it;
   some stipple remains at the foot of the sky_up base crop; hp std 0.7-2.1, the highest of A-C.
 - **D**: white tops (p95 220-247), dark navy undersides (sky_up base RGB 70, 79, 107, min luma 54; p5 72 at sky_up 0.7), bright white rim on the lit edges toward the sun
-  (sky_west 17.6 h, x 520-680 y 90-280 and the sun-side gap of sky_west 16 h 0.7), edges 3.6-4.3 px at coverage 0.4; the band crop and the blotch crop are smooth;
+  (sky_west 17.6 h, x 520-680 y 90-280 and the sun-side gap of sky_west 16 h 0.7), edges 3.6-4.3 px at coverage 0.4; the band crop is smooth; the blotch crop has a faint dark blob (min luma 124), which stays the same at 2, 4, 8 and 32 far taps, so it is the converged light (a backlit thick core), not jitter;
   sky_up 0.7 base is smooth with a hard edge. Still wrong: the undersides are blue, not neutral grey (blue-red +2 to +43 against +14 to +21 at the default, highest toward the sun,
-  because the darker the cloud the larger the share of the aerial perspective of the 1.5-2 km air in front, which has no knob; V1's arms put it at about a third of the base,
+  because the darker the cloud the larger the share of the aerial perspective of the 1.5-2 km air in front, which has no knob in this sheet; the wave-1b verifier's arms put it at about a third of the base,
   and zeroing it gives neutral at luma 35); not near-black (p5 72-117, min 54 in the sky_up base crop); grain not gone: hp std 0.6-2.0 (vs 0.4-0.5 default), a faint stipple remains at the terminator at sky_east 16 h
   (the hp metric also counts the crisp internal edges asked for).
 
 ## Open (wave 2)
 
-- Neutral near-black undersides need a multiplier on the aerial in-scatter in front of the cloud (V1: `s_air`, `clouds_march.wesl` ~l.499/527); no config knob reaches it. Not built here (a look decision).
+- Neutral near-black undersides need a multiplier on the aerial in-scatter in front of the cloud (`s_air`, `clouds_march.wesl` ~l.499/527); no config knob reaches it. Not built here (a look decision).
 - D's `light_far_taps` 8 is one density tap per extra tap per body: cost gate `cost_clouds_look_knobs` is owed on an idle machine (not run).
 - hp std stays 2-4x the default in A-D: the 1-3 px structure is converged self-shadow (docs/bugs.md, 2026-11-21), which the knobs multiply; the lever is a milder look, not sampling.
 - A vertical hard seam in the sky_east 16 h 0.4 cloud at x about 1100, y 225-275 (all five arms, so not a preset effect); not looked into.

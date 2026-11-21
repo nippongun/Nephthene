@@ -222,7 +222,8 @@ const G54_COVER: &str = "clouds.look.ambient_cover=0.15";
 const G54_RATIO: f32 = 0.75;
 
 /// Pose sky_up, 12 h. Opaque cloud = alpha probe (`debug_view` 4) > 0.95 of `full_of`, from the red arm's frame (the knob changes light only).
-/// (a) the median display luma over those pixels with 0.15 over off is at most `G54_RATIO`; /// Red arm: `ambient_cover=0` (today) is the off arm itself: ratio 1 fails (a). The off arm shot twice must be identical (renders are
+/// (a) the median display luma over those pixels with 0.15 over off is at most `G54_RATIO`.
+/// Red arm: `ambient_cover=0` (today) is the off arm itself: ratio 1 fails (a). The off arm shot twice must be identical (renders are
 /// deterministic, so the floor is 0 and is asserted, not subtracted).
 /// Report only: final-frame blue minus red (the darker base unmasks the aerial perspective's blue), the sky-ambient probe's (`debug_view` 3) blue minus red, and the p95 luma change of opaque cloud at sky_east 16 h (lit sides).
 #[test]
@@ -283,7 +284,7 @@ fn edge_ratio(alpha: &RgbImage, full: f32, ims: &[&RgbImage]) -> Vec<f32> {
 /// Edge direct light near the sun over far from it, with `light_mean_erode` on in every arm (reason: with it off the light march
 /// extinguishes the sun before the lobe matters, bugs.md 2026-11-13: the lobe even reads inverted, so only an arm where light arrives
 /// measures the phase). Budgets, each against the defaults' ratio: a stronger forward lobe (`phase_g_fwd` 0.95 against 0.8) raises it by
-/// at least a fifth; an all-back-lobe phase (`phase_back_mix` 1) lowers it to at most four fifths;. `phase_g_back` has no arm: with the all-back phase, a
+/// at least a fifth; an all-back-lobe phase (`phase_back_mix` 1) lowers it to at most four fifths. `phase_g_back` has no arm: with the all-back phase, a
 /// sharper back lobe (-0.95 against -0.3) changes single-scatter near/far (cos 0.99 / 0.91) by a factor of about 0.99, a 1% move of a
 /// weak lobe whose sign the multiple-scatter octaves and the light march can flip (the render read +10%), so no budget with a physical
 /// reason exists for it (docs/bugs.md). A fifth is the least a rim reads as brighter (G53 asks 1.5x for a rim).
@@ -291,8 +292,8 @@ const G57_FWD: f32 = 1.2;
 const G57_BACK: f32 = 0.8;
 
 /// Pose sky_west, 16 h, as G53: alpha probe once, then the direct-light probe (`debug_view` 2) per arm. Red arm: the defaults, which is
-/// each budget's own reference (ratio 1) and so fails all three by construction; it must have edge near and far to measure. Noise floor:
-/// the defaults shot twice.
+/// each budget's own reference (ratio 1) and so fails both by construction; it must have edge near and far to measure. Noise floor: the defaults' ratio under the
+/// three jitter patterns of `G58_STEPS` (renders repeat exactly, so a repeat would give 0); the floor is the spread of the three.
 #[test]
 #[ignore = "manual gate"]
 fn g57_phase_lobes_steer_light_toward_the_sun() {
@@ -304,16 +305,17 @@ fn g57_phase_lobes_steer_light_toward_the_sun() {
         v.extend(extra);
         shot(label, pose, &v)
     };
-    let (red, red2) = (arm("g57_red", &[]), arm("g57_red2", &[]));
+    let red = arm("g57_red", &[]);
+    let (red2, red3) = (arm("g57_red2", &["resolve.jitter_step=0.7"]), arm("g57_red3", &["resolve.jitter_step=0.382"]));
     let fwd = arm("g57_fwd", &["clouds.look.phase_g_fwd=0.95"]);
     let back = arm("g57_back", &["clouds.look.phase_back_mix=1"]);
-    let r = edge_ratio(&alpha, full, &[&red, &red2, &fwd, &back]);
-    let (red, floor, fwd, back) = (r[0], (r[0] - r[1]).abs(), r[2], r[3]);
-    println!("G57 edge direct light near/far sun: defaults {red:.3} (repeat {:.3}, noise floor {floor:.3}); phase_g_fwd 0.95 {fwd:.3} (budget >= {:.3}); phase_back_mix 1 {back:.3} (budget <= {:.3})", r[1], G57_FWD * red, G57_BACK * red);
+    let r = edge_ratio(&alpha, full, &[&red, &red2, &red3, &fwd, &back]);
+    let (red, floor, fwd, back) = (r[0], r[..3].iter().cloned().fold(f32::MIN, f32::max) - r[..3].iter().cloned().fold(f32::MAX, f32::min), r[3], r[4]);
+    println!("G57 edge direct light near/far sun: defaults {red:.3} (jitter steps 0.7 / 0.382: {:.3} / {:.3}; noise floor {floor:.3}); phase_g_fwd 0.95 {fwd:.3} (budget >= {:.3}); phase_back_mix 1 {back:.3} (budget <= {:.3})", r[1], r[2], G57_FWD * red, G57_BACK * red);
     let mut f = vec![];
     if fwd < G57_FWD * red { f.push(format!("forward lobe does not brighten toward the sun: {fwd:.3} < {:.3}", G57_FWD * red)); }
     if back > G57_BACK * red { f.push(format!("back lobe does not dim toward the sun: {back:.3} > {:.3}", G57_BACK * red)); }
-    if floor >= 0.1 * (fwd - red) { f.push(format!("noise floor {floor:.3} not under a tenth of the forward change {:.3}", fwd - red)); }
+    if floor >= 0.1 * (fwd - red) { f.push(format!("jitter floor {floor:.3} not under a tenth of the forward change {:.3}", fwd - red)); }
     finish("G57", f);
 }
 
@@ -529,6 +531,8 @@ fn g60_ambient_density_cap_removes_ripple_bands() {
 /// is bimodal from pixel to pixel and the dozen visits a settled frame averages leave a speckled patch. The metric is G58's: the jitter
 /// noise, std(hp(a) - hp(b)) / sqrt 2 for two renders that differ only in `resolve.jitter_step` (the cloud itself cancels), over the window
 /// of the blotch (x 720-820, y 60-150 of 1600x900, the verifier's box). Three patterns give three pairs; their spread is the floor.
+/// It measures jitter noise only. The dark patch itself (a backlit thick core beside the gap) is the same at 2, 4, 8 and 32 taps: it is the
+/// light march's converged answer, not noise, and this gate says nothing about it (docs/bugs.md).
 const G61_PRESET: [&str; 15] = ["clouds.light_mean_erode=true", "clouds.light_gain=12", "clouds.ambient_scale=0.2", "clouds.look.ambient_occlusion=0.5",
     "clouds.shoulder=4", "clouds.shoulder_limit=12", "clouds.look.ms_fill=0.5", "clouds.look.ms_k=0.11", "clouds.look.edge_gain=3",
     "clouds.look.density_top=2.5", "clouds.look.base_erode=0.5", "clouds.look.ambient_cover=0.6", "clouds.look.phase_g_fwd=0.95",
