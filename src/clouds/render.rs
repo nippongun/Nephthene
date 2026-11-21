@@ -127,6 +127,9 @@ pub struct CloudGpu {
     pub noise_mips: u32,
     /// clouds.look.lod_bias: added to that level.
     pub lod_bias: f32,
+    /// clouds.high: on (1) / off (0), shell altitude m, tile m, coverage, optical depth overhead, wind multiplier, mode (0 cirrus .. 1 altocumulus), stretch. See clouds_composite.wesl `high_layer`.
+    pub high_on: u32, pub high_alt: f32, pub high_tile: f32, pub high_cover: f32,
+    pub high_od: f32, pub high_wind: f32, pub high_mode: f32, pub high_stretch: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
@@ -173,6 +176,8 @@ pub struct CloudParams {
     pub base: Handle<Image>, pub detail: Handle<Image>, pub map: Handle<Image>,
     /// The orographic tile (Rgba8: R cover, G precip), a 1x1 empty image until one bakes (`gpu.oro_size` 0).
     pub oro: Handle<Image>,
+    /// The high layer's tile (Rg8: R cirrus field, G altocumulus field), bound at the composite's binding 5 (sampler, repeating, at 6).
+    pub high: Handle<Image>,
     /// The map sampler repeats (config `map.wrap`) instead of clamping at the edge.
     pub map_wrap: bool,
     pub render_scale: f32, pub temporal_alpha: f32, pub update_div: u32,
@@ -272,6 +277,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
     let composite = BindGroupLayoutDescriptor::new("cloud_composite", &BindGroupLayoutEntries::sequential(S::FRAGMENT, (
         texture_2d(TextureSampleType::default()), sampler(SamplerBindingType::Filtering), texture_2d(TextureSampleType::default()),
         texture_2d(TextureSampleType::Float { filterable: false }), uniform_buffer::<CloudGpu>(false),
+        texture_2d(TextureSampleType::default()), sampler(SamplerBindingType::Filtering),
     )));
     let resolve = BindGroupLayoutDescriptor::new("cloud_resolve", &BindGroupLayoutEntries::sequential(S::FRAGMENT, (
         uniform_buffer::<ResolveGpu>(false), texture_2d(TextureSampleType::default()),
@@ -521,7 +527,7 @@ fn prepare_bind_groups(
     views: Query<(Entity, &ExtractedAtmosphere, &AtmosphereTextures, &CloudTextures, &CloudResolveUbo)>,
 ) {
     let (Some(params), Some(render)) = (params, render) else { return };
-    let (Some(base), Some(detail), Some(map), Some(ground), Some(oro)) = (images.get(&params.base), images.get(&params.detail), images.get(&params.map), images.get(&params.ground), images.get(&params.oro)) else { return };
+    let (Some(base), Some(detail), Some(map), Some(ground), Some(oro), Some(high)) = (images.get(&params.base), images.get(&params.detail), images.get(&params.map), images.get(&params.ground), images.get(&params.oro), images.get(&params.high)) else { return };
     let (Some(a), Some(s), Some(t), Some(v), Some(u), Some(storms), Some(flash)) = (atmo_uniforms.binding(), settings_uniforms.binding(), transforms.uniforms().binding(), view_uniforms.uniforms.binding(), render.ubo.binding(), render.storm_ubo.binding(), render.flash_ubo.binding()) else { return };
     for (e, extracted, atmo, tex, ubo) in &views {
         let Some(medium) = gpu_media.get(extracted.medium) else { continue };
@@ -534,7 +540,7 @@ fn prepare_bind_groups(
             &oro.texture_view, &render.clamp, &ground.texture_view,
         )));
         let composite = device.create_bind_group("cloud_composite", &cache.get_bind_group_layout(&render.composite), &BindGroupEntries::sequential((
-            &tex.write.default_view, &render.clamp, &tex.flash.default_view, &tex.t.default_view, u.clone(),
+            &tex.write.default_view, &render.clamp, &tex.flash.default_view, &tex.t.default_view, u.clone(), &high.texture_view, &render.repeat,
         )));
         let Some(ru) = ubo.0.binding() else { continue };
         let resolve = device.create_bind_group("cloud_resolve", &cache.get_bind_group_layout(&render.resolve), &BindGroupEntries::sequential((

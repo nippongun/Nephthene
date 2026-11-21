@@ -168,6 +168,15 @@ struct Clouds {
     // clouds.noise.mips: 1 = the noise taps read the mip level of the sample's footprint (`tap_lod`); 0 = level 0. clouds.look.lod_bias is added to the level.
     noise_mips: u32,
     lod_bias: f32,
+    // clouds.high: on (1) / off (0), shell altitude m, tile m, coverage, optical depth overhead, wind multiplier, mode (0 cirrus .. 1 altocumulus), stretch.
+    high_on: u32,
+    high_alt: f32,
+    high_tile: f32,
+    high_cover: f32,
+    high_od: f32,
+    high_wind: f32,
+    high_mode: f32,
+    high_stretch: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).

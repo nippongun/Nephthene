@@ -11,15 +11,71 @@
 // Poster (clouds.poster): the buffer holds the sun's share of the light (premultiplied) in place of the light. The resolved opacity is
 // thresholded here, at full resolution, over a ramp poster_aa_px pixels wide (fwidth): a hard silhouette whose edge moves as smoothly
 // as the temporally resolved, bilinearly upsampled opacity, where a threshold in the march would crawl with its per-frame jitter.
-import bevy_pbr::atmosphere::{bindings::view, functions::uv_to_ray_direction};
+import bevy_pbr::atmosphere::{bindings::{atmosphere, view}, functions::{uv_to_ray_direction, sample_sky_view_lut, direction_world_to_atmosphere}};
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import super::clouds_common::Clouds;
+import super::clouds_common::{Clouds, phase, atmo_transmittance, air_segment};
 
 @group(1) @binding(0) var cloud: texture_2d<f32>;
 @group(1) @binding(1) var cloud_sampler: sampler;
 @group(1) @binding(2) var flash: texture_2d<f32>;
 @group(1) @binding(3) var cloud_t: texture_2d<f32>;
 @group(1) @binding(4) var<uniform> u: Clouds;
+// The high layer's tile (nephthene_core::high_layer::field): R the cirrus field, G the altocumulus field, each uniform on 0..1; repeating sampler.
+@group(1) @binding(5) var high_tex: texture_2d<f32>;
+@group(1) @binding(6) var high_sampler: sampler;
+
+// Ray / sphere intersection (near, far) as clouds_march.wesl `sphere`; (-1, -1) when it misses.
+fn sphere(o: vec3<f32>, d: vec3<f32>, r: f32) -> vec2<f32> {
+    let b = dot(o, d);
+    let c = (length(o) - r) * (length(o) + r);
+    let h = b * b - c;
+    if h < 0.0 { return vec2(-1.0); }
+    let s = sqrt(h);
+    return vec2(-b - s, -b + s);
+}
+
+// The high cloud layer (clouds.high): one thin sheet on the shell at high_alt, its light as exposed colour for the ray `d`.
+// Single scattering with the cumulus's phase: the sun's and moon's colour through the transmittance LUT to the shell, plus half the sky ambient
+// (the cumulus's own ambient weight), times the sheet's opacity 1 - exp(-od), then the air between the eye and the shell. It is evaluated here, at full
+// resolution and without the march's jitter, and added behind the cumulus: its light times what the cumulus lets through.
+// ponytail: no shadow on the ground or on the cumulus, and no self-shadowing or multiple scattering in the sheet (it is thin); upgrade: carry
+// the sheet's opacity into the shadow cookie (clouds_shadow.wesl) and into the cumulus's light march (clouds_march.wesl `body_light`).
+fn high_layer(d: vec3<f32>) -> vec3<f32> {
+    let R = atmosphere.inner_radius;
+    let rh = R + u.high_alt;
+    let o = vec3(0.0, R + max(view.world_position.y, 0.0), 0.0);
+    let re = length(o);
+    // Below the layer only, and not for a ray that meets the ground first.
+    if re >= rh || sphere(o, d, R).x > 0.0 { return vec3(0.0); }
+    let t = sphere(o, d, rh).y;
+    if t <= 0.0 { return vec3(0.0); }
+    let p = o + d * t;
+    // The field in the wind's frame: the cirrus is compressed along the wind, so its blobs come out stretched into streaks (none for the cellular field).
+    // The drift is the cumulus's (wind) times high_wind: another speed.
+    let w = u.street_dir;
+    let n = vec2(-w.y, w.x);
+    let q = view.world_position.xz + p.xz + u.wind * u.high_wind;
+    let s = mix(u.high_stretch, 1.0, u.high_mode);
+    let uv = (w * (dot(q, w) / s) + n * dot(q, n)) / u.high_tile;
+    let f = textureSampleLevel(high_tex, high_sampler, uv, 0.0).rg;
+    // The field is uniform on 0..1, so its top `coverage` share is cloud.
+    // ponytail: the 0.5 ramp width (a crisp edge) and the 0.1 floor on cos(zenith) (the sheet's slant path stops growing near the horizon) are look shaping, untuned.
+    let dens = smoothstep(0.0, 0.5, saturate((mix(f.r, f.g, u.high_mode) - (1.0 - u.high_cover)) / max(u.high_cover, 1e-3)));
+    let a = 1.0 - exp(-u.high_od * dens / max(dot(d, p / rh), 0.1));
+    if a <= 0.0 { return vec3(0.0); }
+    var sd = vec3(0.0);
+    if dot(u.sun_color, u.sun_color) > 0.0 { sd += u.sun_color * atmo_transmittance(rh, dot(p / rh, u.sun_dir)) * phase(u, dot(d, u.sun_dir), 1.0); }
+    if dot(u.moon_color, u.moon_color) > 0.0 { sd += u.moon_color * atmo_transmittance(rh, dot(p / rh, u.moon_dir)) * phase(u, dot(d, u.moon_dir), 1.0); }
+    // Sky ambient as the cumulus takes it: the mean of 5 up-taps of the sky-view LUT at the eye.
+    var l_top = sample_sky_view_lut(re, direction_world_to_atmosphere(vec3(0.0, 1.0, 0.0)));
+    for (var k = 0u; k < 4u; k++) {
+        let az = f32(k) * 1.5707963;
+        l_top += sample_sky_view_lut(re, direction_world_to_atmosphere(vec3(0.866 * cos(az), 0.5, 0.866 * sin(az))));
+    }
+    l_top *= 0.2;
+    let t_air = air_segment(re, dot(d, o / re), t, u.air_guard);
+    return (sd * u.light_gain + 0.5 * l_top * u.ambient_scale) * a * t_air * view.exposure;
+}
 
 // The cloud plus the lightning light: additive, alpha unchanged (layout_pins checks this form).
 fn with_flash(c: vec4<f32>, f: vec4<f32>) -> vec4<f32> {
@@ -69,5 +125,9 @@ fn main(in: FullscreenVertexOutput) -> Out {
     }
     // Opaque to the sun disc: the resolved opacity stays a little under 1, and the disc's light is far above the sky's
     // (clouds.opaque_alpha). The colour is premultiplied already; only what shows through is cut.
-    return Out(with_flash(vec4(c.rgb, select(c.a, 1.0, c.a >= u.opaque_alpha)), f), depth);
+    let alpha = select(c.a, 1.0, c.a >= u.opaque_alpha);
+    // The high layer behind the cumulus (clouds.high): added, times the cumulus's remaining transmittance.
+    var rgb = c.rgb;
+    if u.high_on != 0u { rgb += (1.0 - alpha) * high_layer(uv_to_ray_direction(in.uv)); }
+    return Out(with_flash(vec4(rgb, alpha), f), depth);
 }

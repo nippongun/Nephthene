@@ -278,6 +278,16 @@
       "aa_px": 1.0,
       "lit_blur": 1.0
     },
+    "high": {
+      "enabled": false,
+      "alt_m": 9000.0,
+      "tile_m": 30000.0,
+      "coverage": 0.3,
+      "optical_depth": 0.3,
+      "wind_scale": 1.0,
+      "mode": 0.0,
+      "stretch": 4.0
+    },
     "layer_cycle": {
       "enabled": false,
       "hours": [],

@@ -365,6 +365,8 @@ pub struct Clouds {
     pub formation: Formation,
     /// Flat poster clouds: a hard silhouette and flat tones from the sun's share of the light (off by default).
     pub poster: Poster,
+    /// A thin high cloud layer above the cumulus, for parallax and depth (off by default).
+    pub high: HighLayer,
     /// The layer's base and depth through the day and the year, instead of `bottom_m` and `top_m` (off by default).
     pub layer_cycle: LayerCycle,
     /// Procedural noise textures.
@@ -379,7 +381,7 @@ impl Default for Clouds {
             render_scale: 0.5, temporal_alpha: 0.1, shadow_res: 512, shadow_half_m: 10000.0, shadow_samples: 10, shadow_every: 4, shadow_strength: 1.0,
             shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
             enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, skip_empty: true, light_mean_erode: false, column_cover: false,
-            look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), formation: Formation::default(), poster: Poster::default(), layer_cycle: LayerCycle::default(), noise: CloudNoise::default(),
+            look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), formation: Formation::default(), poster: Poster::default(), high: HighLayer::default(), layer_cycle: LayerCycle::default(), noise: CloudNoise::default(),
         }
     }
 }
@@ -551,6 +553,34 @@ pub struct Poster {
 }
 impl Default for Poster {
     fn default() -> Self { Poster { enabled: false, edge: 0.5, aa_px: 1.0, lit_blur: 1.0 } }
+}
+
+/// A thin high cloud layer (cirrus streaks or altocumulus cells) on a spherical shell above the cumulus, for parallax and depth
+/// (Hogfeldt 2016; Bauer 2019). One 2D tileable field built at startup (`high_layer::field`), lit like the cumulus (the same phase, the sun's
+/// colour through the transmittance LUT, plus the sky ambient) and added in the cloud march behind the cumulus: its light times the cumulus's
+/// remaining transmittance. It casts no shadow, on the ground or on the cumulus. Read every frame. Off by default (the pixels are unchanged);
+/// every value untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct HighLayer {
+    pub enabled: bool,
+    /// Shell altitude above the ground (m); above `clouds.top_m` and the camera.
+    pub alt_m: f32,
+    /// Tile edge in world metres: the pattern repeats at this period.
+    pub tile_m: f32,
+    /// Fraction of the sky the field covers (0..1).
+    pub coverage: f32,
+    /// Optical depth looking straight up through the densest part of the field; the slant path scales it by 1 / cos(zenith).
+    pub optical_depth: f32,
+    /// Multiplies the cumulus's drift (clouds.wind_scale x the wind), so the layer moves at another speed.
+    pub wind_scale: f32,
+    /// 0 = cirrus streaks (fractal field stretched along the wind), 1 = altocumulus (cellular field, no stretch).
+    pub mode: f32,
+    /// Cirrus streak length over width along the wind (1 = no stretch); fades out toward mode 1.
+    pub stretch: f32,
+}
+impl Default for HighLayer {
+    fn default() -> Self { HighLayer { enabled: false, alt_m: 9000.0, tile_m: 30000.0, coverage: 0.3, optical_depth: 0.3, wind_scale: 1.0, mode: 0.0, stretch: 4.0 } }
 }
 
 /// The cloud layer's base and depth through the day and the year (`nephthene_core::cycle::layer`, docs/weather_map.md): the layer

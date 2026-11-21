@@ -100,6 +100,8 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
         map: images.add(Image::new(Extent3d { width: map.width, height: map.height, depth_or_array_layers: 1 }, TextureDimension::D2,
             map.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)),
         oro: images.add(Image::new(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0, 0, 0, 255], TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)),
+        // ponytail: 512^2 texels (a texel is tile_m / 512, 59 m at the default tile): the tile is smooth at that scale. Lift into config if a host needs a finer tile.
+        high: images.add(Image::new(Extent3d { width: 512, height: 512, depth_or_array_layers: 1 }, TextureDimension::D2, w::high_layer::field(512), TextureFormat::Rg8Unorm, RenderAssetUsages::RENDER_WORLD)),
     });
     println!("CLOUDS map {}x{} coverage {}", map.width, map.height, c.coverage_override.map_or("map".to_string(), |v| format!("override {v:.2}")));
 }
@@ -161,6 +163,9 @@ pub(crate) fn drive(
     m.gpu.opaque_alpha = wx.cfg.clouds.opaque_alpha;
     m.gpu.air_scale = wx.cfg.clouds.look.air_scale;
     m.gpu.lod_bias = wx.cfg.clouds.look.lod_bias;
+    let h = &wx.cfg.clouds.high;
+    (m.gpu.high_on, m.gpu.high_alt, m.gpu.high_tile, m.gpu.high_cover) = (h.enabled as u32, h.alt_m, h.tile_m.max(1.0), h.coverage);
+    (m.gpu.high_od, m.gpu.high_wind, m.gpu.high_mode, m.gpu.high_stretch) = (h.optical_depth, h.wind_scale, h.mode, h.stretch.max(1.0));
     // The layer's base and top now (clouds.layer_cycle; clouds.bottom_m, clouds.top_m when it is off).
     (m.gpu.bottom, m.gpu.top) = (wx.cloud_layer[0], wx.cloud_layer[1]);
     // The clouds read the advected map (map.static_gpu, the test red arm, keeps the unshifted one).

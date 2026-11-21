@@ -18,6 +18,8 @@
 //! G64: `clouds.noise.mips` calms the far band: the frame-to-frame change 0-10 deg above the horizon under a turning camera is lower with mips, by more than the jitter-pattern spread.
 //! G65: `clouds.noise.mips` takes the stipple out of far opaque cloud: the high-pass std of opaque cloud beyond 10 km (depth probe) is lower with mips, by more than the jitter-pattern spread.
 //! G66: `clouds.noise.perlin_worley_remap` billows the outline: the roughness P^2/A of the alpha probe's 0.5 contour is higher with the remapped base tile, by more than the jitter-pattern spread; `skip_empty` still changes no pixel with it on.
+//! G67: `clouds.high.enabled` puts a high cloud layer in the blue gaps: pixels above 30 deg elevation with no cumulus change by more than the jitter-pattern floor; off, nothing changes.
+//! G68: the high layer's parallax: with the camera 2 km to the side, its image shifts less than the cumulus's, as its height demands.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -835,4 +837,171 @@ fn g66_perlin_worley_remap_roughens_outlines() {
     if d > 1 { f.push(format!("skip_empty changed the remapped picture by {d} levels")); }
     if r <= 1 { f.push(format!("skip_empty red arm {r} <= 1: the comparison cannot see a small change")); }
     finish("G66", f);
+}
+
+/// G67: the high layer. Pose sky_up 12 h, coverage 0.4 (storms, ground fog off), 960x540. Mask: blue gap = alpha probe (`debug_view` 4, high
+/// layer off) under 1% of full over a 7x7 neighbourhood (the resolve blurs a cloud's edge), and the ray above 30 deg elevation. Metric: mean
+/// |difference| of the three channels over the mask between an arm and the layer off at the same jitter pattern. Floor: the same metric
+/// between the layer-off frames of the three patterns (`resolve.jitter_step`, 0.618034 / 0.7 / 0.382), pairwise. Budget: the layer on must
+/// change the gap by more than three times the largest floor, a stated margin over the pattern noise.
+/// Red arms: `enabled=false` set explicitly on another pattern must read the floor and fail the budget; `enabled=true` with `coverage=0` (no
+/// sheet) must change no pixel at all.
+fn shot67(label: &str, step: &str, sets: &[&str]) -> RgbImage {
+    let st = format!("resolve.jitter_step={step}");
+    let mut a = vec!["--hour", "12.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "clouds.coverage_override=0.4", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", &st];
+    for s in sets { a.extend(["--set", *s]); }
+    read(&shoot(label, "sky_up", &a), "sky_up")
+}
+
+/// The ray through pixel (x, y) of a pose (position, look-at, vertical fov in degrees) as the shots take it.
+fn pose_ray(pos: Vec3, look: Vec3, fov: f32, x: f32, y: f32, (iw, ih): (f32, f32)) -> Vec3 {
+    let fwd = (look - pos).normalize();
+    let right = fwd.cross(Vec3::Y).normalize();
+    let up = right.cross(fwd);
+    let t = (fov.to_radians() / 2.0).tan();
+    (fwd + right * ((2.0 * x / iw - 1.0) * t * iw / ih) + up * ((1.0 - 2.0 * y / ih) * t)).normalize()
+}
+
+fn mean_abs_diff(a: &RgbImage, b: &RgbImage, mask: &[bool]) -> f32 {
+    let d: Vec<f32> = a.pixels().zip(b.pixels()).zip(mask).filter(|(_, m)| **m).map(|((p, q), _)| (0..3).map(|c| p[c].abs_diff(q[c]) as f32).sum::<f32>() / 3.0).collect();
+    mean(&d)
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g67_high_layer_fills_the_blue_gaps() {
+    let alpha = shot67("g67_alpha", G58_STEPS[0], &["clouds.debug_view=4"]);
+    let (w, h, full) = (alpha.width() as i32, alpha.height() as i32, full_of(&alpha));
+    let (pos, look) = (Vec3::new(0.0, 1.7, 30.0), Vec3::new(0.0, 1000.0, 330.0));
+    let clear = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && (alpha.get_pixel(x as u32, y as u32)[0] as f32 / full) < 0.01;
+    let mask: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
+        let el = pose_ray(pos, look, 90.0, x as f32 + 0.5, y as f32 + 0.5, (w as f32, h as f32)).y.asin().to_degrees();
+        el > 30.0 && (-3..=3).all(|j| (-3..=3).all(|i| clear(x + i, y + j)))
+    }).collect();
+    let n = mask.iter().filter(|b| **b).count();
+    let off: Vec<RgbImage> = G58_STEPS.iter().enumerate().map(|(i, st)| shot67(&format!("g67_off{i}"), st, &[])).collect();
+    let on: Vec<RgbImage> = G58_STEPS.iter().enumerate().map(|(i, st)| shot67(&format!("g67_on{i}"), st, &["clouds.high.enabled=true"])).collect();
+    let floor = [mean_abs_diff(&off[0], &off[1], &mask), mean_abs_diff(&off[0], &off[2], &mask), mean_abs_diff(&off[1], &off[2], &mask)];
+    let max_floor = floor.iter().cloned().fold(0.0, f32::max);
+    let changes: Vec<f32> = (0..3).map(|i| mean_abs_diff(&on[i], &off[i], &mask)).collect();
+    let red = shot67("g67_red", G58_STEPS[1], &["clouds.high.enabled=false"]);
+    let red_change = mean_abs_diff(&red, &off[1], &mask);
+    let zero = shot67("g67_zero", G58_STEPS[0], &["clouds.high.enabled=true", "clouds.high.coverage=0"]);
+    let zero_diff = max_diff(&zero, &off[0]);
+    let budget = 3.0 * max_floor;
+    println!("G67 blue-gap pixels above 30 deg: {n} of {}; mean |change| layer on over off, 3 patterns {changes:.3?}; floor (off frames between patterns) {floor:.4?}; budget > 3 x {max_floor:.4} = {budget:.3}", w * h);
+    println!("G67 red arms: enabled=false explicit {red_change:.4} (must be <= budget), enabled with coverage 0: largest pixel difference {zero_diff} (must be 0)");
+    let mut f = vec![];
+    if n < 20000 { f.push(format!("too few blue-gap pixels: {n}")); }
+    if changes.iter().any(|c| *c <= budget) { f.push(format!("the layer changes the gap by {changes:.3?}, not beyond the budget {budget:.3}")); }
+    if red_change > budget { f.push(format!("red arm passes the budget: {red_change:.4}; the gate cannot fail")); }
+    if zero_diff != 0 { f.push(format!("an empty sheet moved {zero_diff} levels")); }
+    finish("G67", f);
+}
+
+/// G68: parallax. Poses parallax_a and parallax_b (examples/poses.json): the camera looks north 25 deg up with a 25 deg field of view (a narrow one keeps the shift near-uniform over the frame), the second 2 km east of the first.
+/// The high layer is shot alone (no cumulus: coverage override 0; the cellular field, coverage 0.5 and optical depth 1, for contrast everywhere) and its image shift
+/// between the poses is found by correlation: luma minus its 15x15 box mean at half resolution, shifted over +-130 x +-6 px (half-res), the
+/// shift with the largest normalised cross-correlation over the overlap, in full-res px. The cumulus cannot be measured this way: it spans
+/// 1.5-6 km, so its shift spans 100s of px, past the frame's overlap, and its correlation is 0.04 (reported, not gated).
+/// Instead heights are the reference. For a sheet at altitude h the displacement of every pixel between the poses follows from the two cameras'
+/// pinholes and a flat sheet (the planet's curvature moves a sheet 21 km away by 0.3%); `predicted` is its median over the pixels that carry the
+/// correlation (the strongest fifth of the 9 km sheet's high-pass) and the quartile range over them. Budgets: (1) the measured shift of the sheet at 9 km equals the prediction for 9 km within the larger of 2 px (the
+/// half-res step of the search) and half the quartile range (the correlation sees the whole spread of displacements); (2) it is smaller than
+/// the prediction for 6 km, the cumulus's top and so its smallest possible shift, by more than that tolerance. Floor: the measurement over
+/// three jitter patterns (`resolve.jitter_step`; the sheet has none, so the spread is 0 and the tolerance carries the budget).
+/// Red arm: the sheet at `alt_m` 4500 (inside the cumulus layer) must miss both budgets.
+fn shot68(label: &str, pose: &str, step: &str, sets: &[&str]) -> RgbImage {
+    let st = format!("resolve.jitter_step={step}");
+    let mut a = vec!["--hour", "12.0", "--timeout", "900", "--settle", "200", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false", "--set", &st];
+    for s in sets { a.extend(["--set", *s]); }
+    read(&shoot(label, pose, &a), pose)
+}
+
+/// (luma - 15x15 box mean of it) on a 2x2-averaged image.
+fn hp_half(im: &RgbImage) -> (Vec<f32>, usize, usize) {
+    let (w, h) = ((im.width() / 2) as usize, (im.height() / 2) as usize);
+    let l: Vec<f32> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
+        (0..4).map(|k| luma(im.get_pixel((2 * x + k % 2) as u32, (2 * y + k / 2) as u32))).sum::<f32>() / 4.0
+    }).collect();
+    let b = box_mean(&l, w, h, 7);
+    (l.iter().zip(&b).map(|(a, b)| a - b).collect(), w, h)
+}
+
+/// The shift (full-res px, dx dy) of `b` against `a` with the largest normalised cross-correlation, and that correlation.
+fn image_shift(a: &RgbImage, b: &RgbImage) -> (i32, i32, f32) {
+    let ((ha, w, h), (hb, _, _)) = (hp_half(a), hp_half(b));
+    let mut best = (0, 0, f32::MIN);
+    for dy in -6i32..=6 { for dx in -130i32..=130 {
+        let (mut ab, mut aa, mut bb) = (0.0f64, 0.0f64, 0.0f64);
+        for y in (0.max(-dy) as usize)..(h as i32).min(h as i32 - dy) as usize {
+            for x in (0.max(-dx) as usize)..(w as i32).min(w as i32 - dx) as usize {
+                let (p, q) = (ha[y * w + x] as f64, hb[(y as i32 + dy) as usize * w + (x as i32 + dx) as usize] as f64);
+                ab += p * q; aa += p * p; bb += q * q;
+            }
+        }
+        let c = (ab / (aa * bb).sqrt().max(1e-9)) as f32;
+        if c > best.2 { best = (dx * 2, dy * 2, c); }
+    }}
+    best
+}
+
+/// Median x displacement (full-res px) of the pixels of pose parallax_a that `keep` takes, when the camera is 2 km east, for a flat sheet at `alt`; and the quartile range.
+fn predicted_shift(alt: f32, keep: &dyn Fn(usize, usize) -> bool) -> (f32, f32) {
+    let (pa, la, fov, (iw, ih)) = (Vec3::new(0.0, 1.7, 0.0), Vec3::new(0.0, 466.0, 1000.0), 25.0f32, (960.0f32, 540.0f32));
+    let pb = pa + Vec3::new(2000.0, 0.0, 0.0);
+    let fwd = (la - pa).normalize();
+    let right = fwd.cross(Vec3::Y).normalize();
+    let t = (fov.to_radians() / 2.0).tan();
+    let mut d = vec![];
+    for y in (0..540).step_by(4) { for x in (0..960).step_by(4) {
+        let r = pose_ray(pa, la, fov, x as f32 + 0.5, y as f32 + 0.5, (iw, ih));
+        if r.y <= 0.05 || !keep(x, y) { continue; }
+        let v = pa + r * ((alt - pa.y) / r.y) - pb;
+        let (zc, xc) = (v.dot(fwd), v.dot(right));
+        d.push((xc / zc / (t * iw / ih) + 1.0) / 2.0 * iw - (x as f32 + 0.5));
+    }}
+    d.sort_by(|a, b| a.total_cmp(b));
+    (d[d.len() / 2], d[3 * d.len() / 4] - d[d.len() / 4])
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g68_high_layer_shifts_less_than_the_cumulus() {
+    const HIGH: [&str; 5] = ["clouds.coverage_override=0.0", "clouds.high.enabled=true", "clouds.high.coverage=0.5", "clouds.high.optical_depth=1.0", "clouds.high.mode=1"];
+    let shift = |tag: &str, st: &str, sets: &[&str]| -> (i32, i32, f32) {
+        let a = shot68(&format!("g68_{tag}_a"), "parallax_a", st, sets);
+        let b = shot68(&format!("g68_{tag}_b"), "parallax_b", st, sets);
+        let r = image_shift(&a, &b);
+        println!("G68 {tag} (jitter {st}): shift ({}, {}) px, correlation {:.3}", r.0, r.1, r.2);
+        r
+    };
+    let high: Vec<(i32, i32, f32)> = G58_STEPS.iter().enumerate().map(|(i, st)| shift(&format!("high{i}"), st, &HIGH)).collect();
+    let cum = shift("cumulus", G58_STEPS[0], &["clouds.coverage_override=0.4"]);
+    let mut low_sets = HIGH.to_vec(); low_sets.push("clouds.high.alt_m=4500");
+    let low = shift("low", G58_STEPS[0], &low_sets);
+    let xs: Vec<f32> = high.iter().map(|r| r.0 as f32).collect();
+    let spread = xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min);
+    // The pixels that carry the correlation: the strongest fifth of the 9 km sheet's high-pass (half-res, so one mask pixel covers 2x2).
+    let (hp, hw, _) = hp_half(&shot68("g68_mask", "parallax_a", G58_STEPS[0], &HIGH));
+    let mut mag: Vec<f32> = hp.iter().map(|v| v.abs()).collect();
+    mag.sort_by(|a, b| a.total_cmp(b));
+    let cut = mag[mag.len() * 4 / 5];
+    let keep = |x: usize, y: usize| hp[(y / 2) * hw + x / 2].abs() >= cut;
+    let (p9, q9) = predicted_shift(9000.0, &keep);
+    let p6 = predicted_shift(6000.0, &keep).0;
+    let (p45, _) = predicted_shift(4500.0, &keep);
+    let tol = 2.0f32.max(q9 / 2.0);
+    let m = xs[0];
+    println!("G68 sheet at 9 km: measured dx {xs:?} at correlation {:.2} (the cells deform under parallax, so it is modest; the red arm is what shows the measure discriminates) (floor = spread over 3 jitter patterns {spread}); predicted dx {p9:.1} (quartile range {q9:.1}) tolerance {tol:.1}; cumulus top 6 km would shift {p6:.1}; 4.5 km {p45:.1}; cumulus measured {} px at correlation {:.2} (not gated)", high[0].2, cum.0, cum.2);
+    println!("G68 red arm (sheet at 4.5 km): measured {} against prediction {p45:.1}; budget (1) |measured - {p9:.1}| <= {tol:.1}, (2) |measured| < |{p6:.1}| - {tol:.1}", low.0);
+    let mut f = vec![];
+    let check = |v: f32| ((v - p9).abs() <= tol, v.abs() < p6.abs() - tol);
+    let (g1, g2) = check(m);
+    let (r1, r2) = check(low.0 as f32);
+    if !g1 { f.push(format!("the sheet's shift {m} misses the 9 km prediction {p9:.1} by more than {tol:.1}")); }
+    if !g2 { f.push(format!("the sheet's shift {m} is not smaller than the cumulus top's {p6:.1} by {tol:.1}")); }
+    if r1 { f.push(format!("red arm meets budget (1): {} vs {p9:.1}; the gate cannot fail", low.0)); }
+    if r2 { f.push(format!("red arm meets budget (2): {} vs {p6:.1}; the gate cannot fail", low.0)); }
+    finish("G68", f);
 }
