@@ -6,7 +6,6 @@
 use glam::{Vec2, Vec3};
 
 pub mod config;
-pub mod blue_noise;
 pub mod rain;
 pub mod audio;
 pub mod orographic;

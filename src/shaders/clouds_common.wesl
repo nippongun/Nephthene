@@ -157,8 +157,6 @@ struct Clouds {
     light_mean_erode: u32,
     // clouds.look.ambient_cover: the sky's ambient light under thick cloud falls as 1 / (1 + this x optical depth above the sample); 0 = off.
     ambient_cover: f32,
-    // resolve.blue_noise: 1 = the march jitter reads the blue-noise tile (binding 11) instead of the white hash; 0 = today.
-    blue_noise: u32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).

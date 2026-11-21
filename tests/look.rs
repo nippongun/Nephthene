@@ -10,7 +10,7 @@
 //! G55: `clouds.look.density_top` hardens the edge: the soft-edge share of the alpha probe falls.
 //! G56: `clouds.look.base_rise` / `top_fade` shape the profile: a wide rise makes the base translucent, a late fade keeps the top opaque.
 //! G57: `clouds.look.phase_g_fwd` / `phase_g_back` / `phase_back_mix` steer light: edge brightness near the sun over far from it.
-//! G58: `resolve.blue_noise` jitters the march with a blue-noise tile: the high-contrast preset's grain inside opaque cloud has less 7x7 high-pass energy.
+//! G58: the temporal resolve averages the march jitter away: the jitter noise of the contrast preset is below a weaker resolve's by more than a real noise floor (pattern spread over `resolve.jitter_step`).
 mod common;
 use common::*;
 use image::RgbImage;
@@ -378,55 +378,73 @@ fn g56_base_rise_and_top_fade_shape_the_profile() {
     finish("G56", f);
 }
 
-/// G58: `resolve.blue_noise` takes the march jitter from a blue-noise tile, so the grain that the contrast work makes visible is finer.
-/// The high-contrast preset is the one of docs/research/clouds_quality.md finding 3 (grain appears once contrast rises).
-const G58_PRESET: [&str; 5] = ["clouds.light_gain=8", "clouds.ambient_scale=0.6", "clouds.look.ambient_occlusion=0.15", "clouds.shoulder=4", "clouds.shoulder_limit=8"];
+/// G58: the temporal resolve averages the march jitter away. The jitter noise of a settled frame is measured as the difference between
+/// two renders that differ only in `resolve.jitter_step` (another jitter pattern, the same cloud): the cloud's own structure, which is
+/// at least 90 % of the 1-3 px energy in the contrast presets, is identical in both and cancels. The noise floor is real: the spread of
+/// that estimate over the three pairs of three patterns. (A repeat of one render gives 0 by determinism and is no floor. Step 0.5 is
+/// left out: its 2-value cycle does not stratify, so it is not a different pattern but a broken one.)
+/// The preset is B of docs/plans/cloud_look_2.md (strong contrast), the one that makes grain visible.
+const G58_PRESET: [&str; 15] = ["clouds.light_mean_erode=true", "clouds.light_gain=8", "clouds.ambient_scale=0.6", "clouds.look.ambient_occlusion=0.15",
+    "clouds.shoulder=4", "clouds.shoulder_limit=8", "clouds.look.ms_fill=1", "clouds.look.ms_k=0.11", "clouds.look.edge_gain=2",
+    "clouds.look.density_top=1.6", "clouds.look.base_erode=0.35", "clouds.look.ambient_cover=0.15", "clouds.look.phase_g_fwd=0.9",
+    "clouds.coverage_override=0.4", "storms.enabled=false"];
+/// Three jitter patterns (golden ratio, and two others whose per-visit step stratifies).
+const G58_STEPS: [&str; 3] = ["0.618034", "0.7", "0.382"];
 
-/// Frames 16, 24 and 32 after a cut (`--turn 120,1`: the history resets, so each pixel's jitter is drawn once per 16 frames and the
-/// picture is the grain itself), pose sky_east, 16 h, `sets` on top of the preset. Returns those three frames.
-fn shot58(label: &str, sets: &[&str]) -> Vec<RgbImage> {
-    let mut a = vec!["--hour", "16.0", "--size", "960x540", "--timeout", "900", "--settle", "60", "--turn", "120,1", "--at", "16,24,32",
-        "--set", "clouds.coverage_override=0.5", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false"];
+/// Pose sky_east 16 h, settled (`--settle 200`), preset B plus `sets`.
+fn shot58(label: &str, sets: &[&str]) -> RgbImage {
+    let mut a = vec!["--hour", "16.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false"];
     for s in G58_PRESET.iter().chain(sets) { a.extend(["--set", *s]); }
-    seq(label, "sky_east", 4, &a).split_off(1)
+    read(&shoot(label, "sky_east", &a), "sky_east")
 }
 
-/// Mean squared luma minus its 7x7 box mean over `mask` pixels: the energy at 1-3 px scale, where the grain lives.
-fn high_pass(im: &RgbImage, mask: &[bool]) -> f32 {
+/// Luma minus its 5x5 box mean (the 1-3 px band), clamped at the frame edge.
+fn high_pass_img(im: &RgbImage) -> Vec<f32> {
     let (w, h) = (im.width() as i32, im.height() as i32);
     let l: Vec<f32> = im.pixels().map(luma).collect();
     let at = |x: i32, y: i32| l[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
-    let (mut sum, mut n) = (0.0f64, 0usize);
-    for y in 0..h { for x in 0..w {
-        if !mask[(y * w + x) as usize] { continue; }
-        let m = (-3..=3).map(|j| (-3..=3).map(|i| at(x + i, y + j)).sum::<f32>()).sum::<f32>() / 49.0;
-        sum += ((at(x, y) - m) as f64).powi(2);
-        n += 1;
-    } }
-    (sum / n.max(1) as f64) as f32
+    (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| at(x, y) - (-2..=2).map(|j| (-2..=2).map(|i| at(x + i, y + j)).sum::<f32>()).sum::<f32>() / 25.0).collect()
 }
 
-/// Pose sky_east, 16 h, preset, frames 16-32 after a cut. Opaque cloud = alpha probe above 0.95 of `full_of` in a 7x7 neighbourhood (so
-/// the silhouette's own edge is not counted), from the white arm's probe of the same frame. Budget: the 7x7 high-pass energy of the
-/// mean over the three frames with `blue_noise` on is lower than with it off by more than the noise floor (the off arm shot twice: the
-/// difference of its two scores), and the noise floor is under that change.
-/// Red arm: `blue_noise=false` (today) is the off arm itself.
+/// std(hp(a) - hp(b)) / sqrt 2 over `mask`: the noise one render carries when a and b share the cloud and differ in the jitter.
+fn pair_noise(a: &[f32], b: &[f32], mask: &[bool]) -> f32 {
+    let d: Vec<f64> = a.iter().zip(b).zip(mask).filter(|(_, m)| **m).map(|((x, y), _)| (*x - *y) as f64).collect();
+    let m = d.iter().sum::<f64>() / d.len().max(1) as f64;
+    ((d.iter().map(|v| (v - m).powi(2)).sum::<f64>() / d.len().max(1) as f64).sqrt() / std::f64::consts::SQRT_2) as f32
+}
+
+/// The jitter noise of each of the three pairs of `G58_STEPS`, with `sets` on top of the preset: three estimates of one quantity, whose
+/// spread is the noise floor.
+fn noise58(tag: &str, sets: &[&str], mask: &[bool]) -> [f32; 3] {
+    let hp: Vec<Vec<f32>> = G58_STEPS.iter().map(|st| {
+        let step = format!("resolve.jitter_step={st}");
+        let mut v = sets.to_vec(); v.push(&step);
+        high_pass_img(&shot58(&format!("g58_{tag}_{st}"), &v))
+    }).collect();
+    [pair_noise(&hp[0], &hp[1], mask), pair_noise(&hp[0], &hp[2], mask), pair_noise(&hp[1], &hp[2], mask)]
+}
+
+/// Budget: the three estimates of the jitter noise of the shipped resolve all lie below the three of a weaker one (`clouds.temporal_alpha`
+/// 0.2, twice the blend of the default 0.1, so about half the frames averaged): the two arms' ranges (min to max over the jitter
+/// patterns, the noise floor of each) do not overlap. Reason: the resolve exists to average the jitter away; if a change to the march
+/// or the resolve made the noise independent of how much is averaged, or buried it in the pattern-to-pattern spread, the ranges would
+/// overlap. Mask: opaque cloud = alpha probe above 0.95 of full, 7x7 eroded so the silhouette is not counted.
+/// Red arm: `temporal_alpha=0.2` is the weak resolve itself.
+/// `resolve.blue_noise` was measured with this instrument (docs/decisions.md): no change beyond the floor, so the knob was removed.
 #[test]
 #[ignore = "manual gate"]
-fn g58_blue_noise_makes_the_grain_finer() {
+fn g58_temporal_resolve_averages_the_jitter_away() {
     let alpha = shot58("g58_alpha", &["clouds.debug_view=4"]);
-    let masks: Vec<Vec<bool>> = alpha.iter().map(|a| {
-        let (w, h, full) = (a.width() as i32, a.height() as i32, full_of(a));
-        let on = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && a.get_pixel(x as u32, y as u32)[0] as f32 / full > 0.95;
-        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| (-3..=3).all(|j| (-3..=3).all(|i| on(x + i, y + j)))).collect()
-    }).collect();
-    let score = |ims: &[RgbImage]| mean(&ims.iter().zip(&masks).map(|(im, m)| high_pass(im, m)).collect::<Vec<_>>());
-    let (off, off2, on) = (score(&shot58("g58_off", &[])), score(&shot58("g58_off2", &[])), score(&shot58("g58_on", &["resolve.blue_noise=true"])));
-    let floor = (off - off2).abs();
-    println!("G58 opaque cloud 7x7 high-pass energy: blue_noise {on:.3}, red arm (false) {off:.3}, red arm repeated {off2:.3} (noise floor {floor:.4}), budget: on < off - floor; masked px {}", masks.iter().map(|m| m.iter().filter(|b| **b).count()).sum::<usize>());
+    let (w, h, full) = (alpha.width() as i32, alpha.height() as i32, full_of(&alpha));
+    let on = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && alpha.get_pixel(x as u32, y as u32)[0] as f32 / full > 0.95;
+    let mask: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| (-3..=3).all(|j| (-3..=3).all(|i| on(x + i, y + j)))).collect();
+    let (green, red) = (noise58("green", &[], &mask), noise58("red", &["clouds.temporal_alpha=0.2"], &mask));
+    let range = |v: &[f32; 3]| (v.iter().cloned().fold(f32::MAX, f32::min), v.iter().cloned().fold(f32::MIN, f32::max));
+    let ((g0, g1), (r0, r1)) = (range(&green), range(&red));
+    let n = mask.iter().filter(|b| **b).count();
+    println!("G58 jitter noise (luma levels, 5x5 high-pass, {n} opaque px), pairs of 3 jitter patterns: shipped resolve {green:.3?} (mean {:.3}, floor = spread {:.3}), red arm temporal_alpha 0.2 {red:.3?} (mean {:.3}, spread {:.3}); budget: max shipped {g1:.3} < min red {r0:.3}", mean(&green), g1 - g0, mean(&red), r1 - r0);
     let mut f = vec![];
-    if masks.iter().map(|m| m.iter().filter(|b| **b).count()).sum::<usize>() < 1000 { f.push("no opaque cloud to measure".into()); }
-    if on >= off - floor { f.push(format!("grain not finer: {on:.3} >= {:.3}", off - floor)); }
-    if floor >= off - on { f.push(format!("noise floor {floor:.4} not under the change {:.3}: the gate cannot tell", off - on)); }
+    if n < 1000 { f.push("no opaque cloud to measure".into()); }
+    if g1 >= r0 { f.push(format!("the resolve does not average the jitter away: shipped max {g1:.3} >= weak resolve min {r0:.3}")); }
     finish("G58", f);
 }

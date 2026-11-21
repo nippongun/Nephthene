@@ -115,8 +115,6 @@ pub struct CloudGpu {
     pub light_mean_erode: u32,
     /// clouds.look.ambient_cover: the sky ambient falls as 1 / (1 + ambient_cover x optical depth above the sample). See clouds_march.wesl.
     pub ambient_cover: f32,
-    /// resolve.blue_noise (1 = the march jitter reads the blue-noise tile at cloud binding 11; 0 = the white hash). See clouds_march.wesl `ign_f`.
-    pub blue_noise: u32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
@@ -163,8 +161,6 @@ pub struct CloudParams {
     pub base: Handle<Image>, pub detail: Handle<Image>, pub map: Handle<Image>,
     /// The orographic tile (Rgba8: R cover, G precip), a 1x1 empty image until one bakes (`gpu.oro_size` 0).
     pub oro: Handle<Image>,
-    /// The 64x64 blue-noise jitter tile (R8Unorm, nephthene_core::blue_noise), bound at cloud binding 11.
-    pub blue: Handle<Image>,
     /// The map sampler repeats (config `map.wrap`) instead of clamping at the edge.
     pub map_wrap: bool,
     pub render_scale: f32, pub temporal_alpha: f32, pub update_div: u32,
@@ -259,7 +255,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
         uniform_buffer::<CloudGpu>(false), texture_3d(TextureSampleType::default()), texture_3d(TextureSampleType::default()),
         sampler(SamplerBindingType::Filtering), texture_2d(TextureSampleType::default()), sampler(SamplerBindingType::Filtering),
         uniform_buffer::<StormGpu>(false), uniform_buffer::<FlashGpu>(false), texture_2d(TextureSampleType::default()), sampler(SamplerBindingType::Filtering),
-        texture_2d(TextureSampleType::Float { filterable: false }), texture_2d(TextureSampleType::Float { filterable: false }),
+        texture_2d(TextureSampleType::Float { filterable: false }),
     )));
     let composite = BindGroupLayoutDescriptor::new("cloud_composite", &BindGroupLayoutEntries::sequential(S::FRAGMENT, (
         texture_2d(TextureSampleType::default()), sampler(SamplerBindingType::Filtering), texture_2d(TextureSampleType::default()),
@@ -513,7 +509,7 @@ fn prepare_bind_groups(
     views: Query<(Entity, &ExtractedAtmosphere, &AtmosphereTextures, &CloudTextures, &CloudResolveUbo)>,
 ) {
     let (Some(params), Some(render)) = (params, render) else { return };
-    let (Some(base), Some(detail), Some(map), Some(ground), Some(oro), Some(blue)) = (images.get(&params.base), images.get(&params.detail), images.get(&params.map), images.get(&params.ground), images.get(&params.oro), images.get(&params.blue)) else { return };
+    let (Some(base), Some(detail), Some(map), Some(ground), Some(oro)) = (images.get(&params.base), images.get(&params.detail), images.get(&params.map), images.get(&params.ground), images.get(&params.oro)) else { return };
     let (Some(a), Some(s), Some(t), Some(v), Some(u), Some(storms), Some(flash)) = (atmo_uniforms.binding(), settings_uniforms.binding(), transforms.uniforms().binding(), view_uniforms.uniforms.binding(), render.ubo.binding(), render.storm_ubo.binding(), render.flash_ubo.binding()) else { return };
     for (e, extracted, atmo, tex, ubo) in &views {
         let Some(medium) = gpu_media.get(extracted.medium) else { continue };
@@ -523,7 +519,7 @@ fn prepare_bind_groups(
         )));
         let cloud = device.create_bind_group("cloud_data", &cache.get_bind_group_layout(&render.cloud), &BindGroupEntries::sequential((
             u.clone(), &base.texture_view, &detail.texture_view, &render.repeat, &map.texture_view, if params.map_wrap { &render.repeat } else { &render.clamp }, storms.clone(), flash.clone(),
-            &oro.texture_view, &render.clamp, &ground.texture_view, &blue.texture_view,
+            &oro.texture_view, &render.clamp, &ground.texture_view,
         )));
         let composite = device.create_bind_group("cloud_composite", &cache.get_bind_group_layout(&render.composite), &BindGroupEntries::sequential((
             &tex.write.default_view, &render.clamp, &tex.flash.default_view, &tex.t.default_view, u.clone(),

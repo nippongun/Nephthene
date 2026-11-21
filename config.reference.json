@@ -314,8 +314,7 @@
       911.0
     ],
     "no_reproject": false,
-    "light_jitter_shared": false,
-    "blue_noise": false
+    "light_jitter_shared": false
   },
   "shafts": {
     "sigma": 0.016,

@@ -5,7 +5,7 @@ changed: these are `--set` lists over knobs that already exist. **They are candi
 
 ## Presets
 
-Common to A, B, C: `--set clouds.light_mean_erode=true --set resolve.blue_noise=true`.
+Common to A, B, C: `--set clouds.light_mean_erode=true` (`resolve.blue_noise` was removed, it changed nothing: docs/decisions.md).
 
 - **A (mild)**: `--set clouds.light_gain=4 --set clouds.ambient_scale=0.8 --set clouds.look.ambient_occlusion=0.08 --set clouds.shoulder=2
   --set clouds.shoulder_limit=4 --set clouds.look.ms_fill=0.5 --set clouds.look.ms_k=0.11 --set clouds.look.edge_gain=1.5
@@ -88,5 +88,5 @@ Noise floor: a repeat of default and of B at sky_east 0.4 gives identical values
   larger `ambient_cover`; not tried.
 - Silver rim toward the sun: not isolated by a measure here (G53 and G57 measure it); on the sheet the rim reads only as brighter cloud edges
   near the sun at 17.6 h in B and C.
-- Grain: not checked at full size; `resolve.blue_noise` is on in all three.
+- Grain: the 1-3 px structure is converged cloud self-shadow, not jitter noise (docs/bugs.md, 2026-11-21); `resolve.blue_noise` was removed.
 - Sky_west 16 h, coverage 0.7 is greyer than the others in every preset (p50 / sky about 0.7-1.0): the cloud there is lit mainly by the sky.
