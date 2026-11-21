@@ -13,6 +13,7 @@
 //! G58: the temporal resolve averages the march jitter away: the jitter noise of the contrast preset is below a weaker resolve's by more than a real noise floor (pattern spread over `resolve.jitter_step`).
 //! G60: `clouds.look.ambient_density_cap` takes the ripple bands out of cloud bases: the 3-30 px band of the default march lies closer to the converged march's, by more than the jitter-pattern spread.
 //! G61: `clouds.light_far_taps` takes the speckle out of the sun-side gap: the jitter noise of the light march's far segment halves, beyond the pattern spread.
+//! G62: `clouds.opaque_alpha` keeps the sun disc from showing through opaque cloud: no saturated pixel where the sun sits behind cloud, and nothing else moves by more than the 1% of white it hides.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -562,4 +563,61 @@ fn g61_far_taps_calm_the_sun_side_speckle() {
     if mean(&on) > 0.5 * mean(&red) { f.push(format!("noise not halved: {:.3} > 0.5 x {:.3}", mean(&on), mean(&red))); }
     if o1 >= r0 { f.push(format!("the ranges overlap: max on {o1:.3} >= min red {r0:.3}")); }
     finish("G61", f);
+}
+
+/// G62: the sun disc through opaque cloud. Pose sky_west 16 h, coverage 0.7 puts the sun behind cloud whose opacity probe is full all
+/// around it, yet a dozen pure-white pixels remain: the disc's HDR light is some 1e5 times the sky's, so the sliver of opacity the resolve
+/// leaves under 1 (measured between 0.99 and 0.999) still saturates. With `opaque_alpha` 0.99 (the march's own cutoff, a
+/// transmittance of 0.01) the composite takes that opacity as 1.
+/// Metric (a): pixels with every channel >= 254 in the frame (the sun is behind cloud, so any is the disc). Budget: 0 on, over three jitter
+/// patterns (`resolve.jitter_step`: the pattern floor of the red arm's count is reported and its minimum must stay above 0).
+/// Metric (b): the picture elsewhere. Snapping an opacity of 0.99 or more to 1 hides at most 1% of what shows through: 2.55 of 255
+/// levels, so at most 3 levels away from the disc (a window of 12 px around it). Red arm of (b): `opaque_alpha` 0.9 hides 10% of the sky and moves more.
+/// Precondition: the sun sits in opaque cloud (the on arm's alpha probe is within 2% of full in a 15 px window around the disc).
+const G62_SET: &str = "clouds.opaque_alpha=0.99";
+const G62_LEVELS: u8 = 3;
+const G62_SAT: u8 = 254;
+
+fn shot62(label: &str, sets: &[&str]) -> RgbImage {
+    let mut a = vec!["--hour", "16.0", "--size", "1600x900", "--timeout", "900", "--settle", "200", "--set", "clouds.coverage_override=0.7", "--set", "storms.enabled=false",
+        "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false"];
+    for s in sets { a.extend(["--set", *s]); }
+    read(&shoot(label, "sky_west", &a), "sky_west")
+}
+
+fn white(im: &RgbImage) -> Vec<(u32, u32)> { im.enumerate_pixels().filter(|(_, _, p)| p.0.iter().all(|c| *c >= G62_SAT)).map(|(x, y, _)| (x, y)).collect() }
+
+#[test]
+#[ignore = "manual gate"]
+fn g62_opaque_alpha_hides_the_sun_disc() {
+    let (mut red, mut on) = (vec![], vec![]);
+    let mut base = None;
+    for (i, st) in ["0.618", "0.3", "0.45"].iter().enumerate() {
+        let step = format!("resolve.jitter_step={st}");
+        let r = shot62(&format!("g62_red{i}"), &[&step]);
+        red.push(white(&r).len());
+        on.push(white(&shot62(&format!("g62_on{i}"), &[&step, G62_SET])).len());
+        if i == 0 { base = Some(r); }
+    }
+    let base = base.unwrap();
+    let disc = white(&base);
+    let (cx, cy) = (disc.iter().map(|p| p.0).sum::<u32>() / disc.len().max(1) as u32, disc.iter().map(|p| p.1).sum::<u32>() / disc.len().max(1) as u32);
+    let alpha = shot62("g62_alpha", &["clouds.debug_view=4", G62_SET]);
+    let full = full_of(&alpha);
+    let ring: Vec<f32> = alpha.enumerate_pixels().filter(|(x, y, _)| x.abs_diff(cx) <= 7 && y.abs_diff(cy) <= 7).map(|(_, _, p)| p[0] as f32).collect();
+    let opaque_ring = ring.iter().filter(|a| (**a - full).abs() <= 0.02 * full).count() as f32 / ring.len().max(1) as f32;
+    let away = |a: &RgbImage| a.enumerate_pixels().filter(|(x, y, _)| x.abs_diff(cx) > 12 || y.abs_diff(cy) > 12).map(|(x, y, _)| (x, y)).collect::<Vec<_>>();
+    let far_diff = |a: &RgbImage| away(a).iter().map(|&(x, y)| (0..3).map(|c| a.get_pixel(x, y)[c].abs_diff(base.get_pixel(x, y)[c])).max().unwrap()).max().unwrap_or(0);
+    let on_img = shot62("g62_on_view", &[G62_SET]);
+    let wide = shot62("g62_wide", &["clouds.opaque_alpha=0.9"]);
+    let (d_on, d_wide) = (far_diff(&on_img), far_diff(&wide));
+    println!("G62 saturated pixels over 3 jitter patterns: opaque_alpha 0.99 {on:?}, red arm (1) {red:?} (floor: spread {}); budget on == 0, red min > 0; disc at ({cx},{cy}), opaque share of the 15 px window {opaque_ring:.2}", red.iter().max().unwrap() - red.iter().min().unwrap());
+    println!("G62 largest change away from the disc: 0.99 {d_on} levels (budget <= {G62_LEVELS}), red arm 0.9 {d_wide}");
+    let mut f = vec![];
+    if on.iter().any(|n| *n > 0) { f.push(format!("the disc shows through: {on:?}")); }
+    if red.iter().any(|n| *n == 0) { f.push(format!("red arm {red:?} has no disc: the gate cannot fail")); }
+    if opaque_ring < 0.9 { f.push(format!("the sun is not behind opaque cloud: {opaque_ring:.2} of the window")); }
+    if d_on > G62_LEVELS { f.push(format!("the knob moved the picture by {d_on} levels")); }
+    if d_wide <= G62_LEVELS { f.push(format!("red arm 0.9 moved it by {d_wide} <= {G62_LEVELS}: the comparison cannot see a bigger change")); }
+    finish("G62", f);
 }

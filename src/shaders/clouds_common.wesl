@@ -161,6 +161,8 @@ struct Clouds {
     ambient_density_cap: f32,
     // clouds.light_far_taps: stratified taps in the light march's far segment (1 = one tap).
     light_far_taps: u32,
+    // clouds.opaque_alpha: the composite takes a resolved opacity at or above this as 1 (1 = only exactly 1).
+    opaque_alpha: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).

@@ -181,6 +181,7 @@
     "ambient_scale": 1.0,
     "steps": 72,
     "light_far_taps": 1,
+    "opaque_alpha": 1.0,
     "light_first_m": 25.0,
     "light_far_m": 1500.0,
     "max_distance_m": 90000.0,

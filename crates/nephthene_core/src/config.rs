@@ -286,6 +286,12 @@ pub struct Clouds {
     /// gap beside the sun, strong density ramps). This many taps, stratified over the segment, average the hits within one visit.
     /// 1 = the one tap as before. Untuned; the default keeps the look before.
     pub light_far_taps: u32,
+    /// The composite treats a resolved cloud opacity at or above this as 1. The sun disc's HDR light is some 1e5 times the sky's, so
+    /// even 1e-3 of it showing through opaque cloud saturates white pixels. The resolved opacity over opaque cloud sits below 1 (measured:
+    /// 0.999 still shows the disc, 0.99 hides it; an f16 running mean stalls within 2^-12 / temporal_alpha of 1), and the march itself
+    /// stops at a transmittance of 0.01 (opacity 0.99).
+    /// 1 = only an opacity of exactly 1 hides the disc, as before. Untuned; the default keeps the look before.
+    pub opaque_alpha: f32,
     pub light_first_m: f32, pub light_far_m: f32, pub max_distance_m: f32, pub wind_scale: f32,
     pub light_gain: f32, pub shoulder: f32, pub shoulder_limit: f32,
     /// March-buffer scale (1.0 = full resolution).
@@ -369,7 +375,7 @@ impl Default for Clouds {
         Clouds {
             bottom_m: 1500.0, top_m: 6000.0, base_tile_m: 11000.0, detail_tile_m: 400.0, detail_strength: 0.6,
             base_tile2_m: 4300.0, coverage_var: 0.5, curl_m: 120.0, extinction: 0.04, ambient_scale: 1.0, steps: 72,
-            light_far_taps: 1, light_first_m: 25.0, light_far_m: 1500.0, max_distance_m: 90000.0, wind_scale: 1.0, light_gain: 2.0, shoulder: 1.0, shoulder_limit: 1.7,
+            light_far_taps: 1, opaque_alpha: 1.0, light_first_m: 25.0, light_far_m: 1500.0, max_distance_m: 90000.0, wind_scale: 1.0, light_gain: 2.0, shoulder: 1.0, shoulder_limit: 1.7,
             render_scale: 0.5, temporal_alpha: 0.1, shadow_res: 512, shadow_half_m: 10000.0, shadow_samples: 10, shadow_every: 4, shadow_strength: 1.0,
             shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
             enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, skip_empty: true, light_mean_erode: false, column_cover: false,

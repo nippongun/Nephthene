@@ -119,6 +119,8 @@ pub struct CloudGpu {
     pub ambient_density_cap: f32,
     /// clouds.light_far_taps: stratified taps in the light march's far segment (1 = one, as before). See clouds_march.wesl `body_light`.
     pub light_far_taps: u32,
+    /// clouds.opaque_alpha: the composite takes a resolved opacity at or above this as 1 (1 = only exactly 1). See clouds_composite.wesl.
+    pub opaque_alpha: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.

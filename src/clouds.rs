@@ -158,6 +158,7 @@ pub(crate) fn drive(
     m.gpu.ambient_cover = wx.cfg.clouds.look.ambient_cover;
     m.gpu.ambient_density_cap = wx.cfg.clouds.look.ambient_density_cap;
     m.gpu.light_far_taps = wx.cfg.clouds.light_far_taps;
+    m.gpu.opaque_alpha = wx.cfg.clouds.opaque_alpha;
     // The layer's base and top now (clouds.layer_cycle; clouds.bottom_m, clouds.top_m when it is off).
     (m.gpu.bottom, m.gpu.top) = (wx.cloud_layer[0], wx.cloud_layer[1]);
     // The clouds read the advected map (map.static_gpu, the test red arm, keeps the unshifted one).

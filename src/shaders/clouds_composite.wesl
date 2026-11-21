@@ -67,5 +67,7 @@ fn main(in: FullscreenVertexOutput) -> Out {
         let lit = saturate(b.r / max(b.a, 1e-6));
         return Out(with_flash(vec4(poster_color(lit, uv_to_ray_direction(in.uv), u.sun_dir) * a, a), f * a), depth);
     }
-    return Out(with_flash(c, f), depth);
+    // Opaque to the sun disc: the resolved opacity stays a little under 1, and the disc's light is far above the sky's
+    // (clouds.opaque_alpha). The colour is premultiplied already; only what shows through is cut.
+    return Out(with_flash(vec4(c.rgb, select(c.a, 1.0, c.a >= u.opaque_alpha)), f), depth);
 }
