@@ -462,6 +462,10 @@ pub struct CloudLook {
     /// whose cloud bases should read neutral grey rather than navy: the 1.5-2 km of air before a base lends it about a third of its
     /// light, blue. Physically that air is there. 1 = the in-scatter as before. Untuned; the default keeps the look before.
     pub air_scale: f32,
+    /// Distance (m) at which the in-scatter scale `air_scale` is back to 1: it rises smoothly from `air_scale` at 0.25 of this to 1 at this, by the
+    /// cloud's distance, so far clouds keep the haze that makes them soft and pale while near bases stay neutral. 0 = `air_scale` at every
+    /// distance, as before. Untuned; the default keeps the look before.
+    pub air_scale_far_m: f32,
     /// Added to the noise level of detail (log2 of the sample's footprint over the voxel size) when `clouds.noise.mips` is on: above 0
     /// blurs the far detail more, below 0 less. Without mips the textures have one level and this does nothing. Untuned; the default keeps the look before.
     pub lod_bias: f32,
@@ -471,7 +475,7 @@ impl Default for CloudLook {
         CloudLook { cov_boost: 1.5, tower_vsq: 0.3, tower_billow: 0.5, background_blend: 0.05, vary_tile_mul: 2.3,
                     horizon_step_boost: 3.0, horizon_step_y: 0.5, cheap_empty_steps: 6, ambient_occlusion: 0.0,
                     ms_octaves: 3, ms_a: 0.5, ms_b: 0.5, ms_c: 0.5, ms_fill: 0.0, ms_k: 0.11, edge_gain: 1.0, density_top: 1.0,
-                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0, ambient_density_cap: 0.0, air_scale: 1.0, lod_bias: 0.0 }
+                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0, ambient_density_cap: 0.0, air_scale: 1.0, air_scale_far_m: 0.0, lod_bias: 0.0 }
     }
 }
 

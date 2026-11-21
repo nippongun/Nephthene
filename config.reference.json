@@ -254,6 +254,7 @@
       "ambient_cover": 0.0,
       "ambient_density_cap": 0.0,
       "air_scale": 1.0,
+      "air_scale_far_m": 0.0,
       "lod_bias": 0.0
     },
     "edge_lod": {

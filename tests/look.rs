@@ -19,6 +19,7 @@
 //! G67: `clouds.high.enabled` puts a high cloud layer in the blue gaps: pixels above 30 deg elevation with no cumulus change by more than the jitter-pattern floor; off, nothing changes.
 //! G68: the high layer's parallax: with the camera 2 km to the side, its image shifts less than the cumulus's, as its height demands.
 //! G69: `clouds.shadow_far_m` puts cloud shadows on far terrain: the luma variance of the terrain band 15-60 km away is higher with the far cookie on, beyond the jitter-pattern floor; the band under 8 km is bit-identical.
+//! G70: `clouds.look.air_scale_far_m` gives far clouds their haze back under a small `air_scale`: the high-pass noise of the far band (cloud depth over 20 km) is lower than with `air_scale` at every distance, beyond the jitter-pattern spread; the near bases do not move.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -991,4 +992,87 @@ fn g69_far_shadows_vary_the_far_terrain() {
     if red_gain > budget { f.push(format!("red arm (cookie unread) passes the far budget: {red_gain:.3}; the gate cannot fail")); }
     if wide_near == 0 { f.push("red arm (blend 0.5) leaves the near band alone; the near check cannot fail".to_string()); }
     finish("G69", f);
+}
+
+/// G70: `air_scale` with a distance term. Preset E of docs/plans/cloud_look_3.md (its `air_scale` 0.1 strips the aerial haze from distant clouds too, which
+/// leaves the far band a mosaic of dashes), 960x540, storms, ground fog and rays off.
+/// Far band: pose sky_east 16 h, coverage 0.4, the rows above the horizon where the cloud's depth is over 20 km. The depth comes from the depth probe
+/// (`debug_view` 5 writes depth over `max_distance_m`, tonemapped, so no level is read as a distance): a shot at 90 km (cloud in view, level >= 3 so a
+/// cloud at 1.5 km is not confused with a gap) against a shot with `max_distance_m` 20000, which draws nothing beyond 20 km: cloud in the first and not
+/// in the second is cloud beyond 20 km. The mask is eroded by the 5x5 high-pass window. The probe does not depend on `air_scale`.
+/// Metric: std of the luma high-pass (`high_pass_img`) over the band. Floor: the spread (max - min) of that std for E without the distance term over the
+/// three jitter patterns (`resolve.jitter_step`). Budget: `air_scale_far_m` 20000 must lower the std, at each pattern, by more than three times that
+/// floor, a stated margin over the pattern noise. Reason for the direction: the haze in front of a far cloud is smooth in the image and the march's
+/// fine detail is not, so the more of it is kept the less the dashes stand out against the cloud.
+/// Near bases: pose sky_up 12 h, coverage 0.7, the darkest 5% of opaque cloud (alpha probe above 0.95 of full, as G63). The cloud is at 1.5-2.5 km, under
+/// the 5 km where the scale starts to rise, so the darkest 5% must stay within the floor (spread over the three patterns of E's darkest 5% luma, at least one 8-bit level: the quantisation) of E's,
+/// same pattern.
+/// Red arms: (far) `air_scale_far_m` 1e9, the scale still 0.1 at every cloud in view (the mechanism absent), same pattern as the green arm's first frame: its
+/// reduction must fail the far budget. (near) `air_scale_far_m` 2000, the scale rising from 500 m, which reaches the bases: it must fail the near budget.
+const G70_E: [&str; 27] = ["clouds.light_gain=8", "clouds.ambient_scale=0.3", "clouds.look.ambient_occlusion=0.15", "clouds.shoulder=4", "clouds.shoulder_limit=8",
+    "clouds.look.ms_fill=0.5", "clouds.look.ms_k=0.6", "clouds.look.edge_gain=1.5", "clouds.look.density_top=1.2", "clouds.look.base_erode=0.35",
+    "clouds.look.ambient_cover=0.15", "clouds.look.phase_g_fwd=0.9", "clouds.look.phase_back_mix=0.2", "clouds.steps=144", "clouds.light_far_taps=8",
+    "clouds.light_mean_erode=true", "clouds.look.ambient_density_cap=0.25", "clouds.opaque_alpha=0.99", "clouds.look.air_scale=0.1", "clouds.noise.mips=true",
+    "clouds.shadow_far_m=80000", "clouds.formation.type_var=0.4", "clouds.far_lod.enabled=true", "clouds.high.enabled=true", "clouds.high.mode=0",
+    "clouds.high.coverage=0.5", "clouds.high.optical_depth=0.8"];
+
+fn shot70(label: &str, pose: &str, hour: &str, cover: &str, step: &str, sets: &[&str]) -> RgbImage {
+    let (st, cv) = (format!("resolve.jitter_step={step}"), format!("clouds.coverage_override={cover}"));
+    let mut a = vec!["--hour", hour, "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false",
+        "--set", "rays.enabled=false", "--set", &st, "--set", &cv];
+    for s in G70_E.iter().chain(sets) { a.extend(["--set", *s]); }
+    read(&shoot(label, pose, &a), pose)
+}
+
+fn std70(hp: &[f32], mask: &[bool]) -> f32 {
+    let v: Vec<f64> = hp.iter().zip(mask).filter(|(_, m)| **m).map(|(x, _)| *x as f64).collect();
+    let m = v.iter().sum::<f64>() / v.len().max(1) as f64;
+    (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len().max(1) as f64).sqrt() as f32
+}
+
+fn spread(v: &[f32]) -> f32 { v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min) }
+
+#[test]
+#[ignore = "manual gate"]
+fn g70_air_scale_far_m_keeps_the_haze_on_far_clouds() {
+    let (w, h) = (960i32, 540i32);
+    let far_m = "clouds.look.air_scale_far_m=20000";
+    let near_probe = shot70("g70_probe_near", "sky_east", "16.0", "0.4", G58_STEPS[0], &["clouds.debug_view=5"]);
+    let cut_probe = shot70("g70_probe_cut", "sky_east", "16.0", "0.4", G58_STEPS[0], &["clouds.debug_view=5", "clouds.max_distance_m=20000"]);
+    let horizon = east_row(0.0, h as u32);
+    let raw: Vec<bool> = near_probe.pixels().zip(cut_probe.pixels()).enumerate()
+        .map(|(i, (a, b))| (i as i32 / w) < horizon && a[0] >= 3 && b[0] == 0).collect();
+    let band: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)))
+        .map(|(x, y)| (-2..=2).all(|j| (-2..=2).all(|i| { let (xx, yy) = (x + i, y + j); xx >= 0 && yy >= 0 && xx < w && yy < h && raw[(yy * w + xx) as usize] }))).collect();
+    let n = band.iter().filter(|b| **b).count();
+    let (mut off, mut on) = (vec![], vec![]);
+    for (i, st) in G58_STEPS.iter().enumerate() {
+        off.push(std70(&high_pass_img(&shot70(&format!("g70_off{i}"), "sky_east", "16.0", "0.4", st, &[])), &band));
+        on.push(std70(&high_pass_img(&shot70(&format!("g70_on{i}"), "sky_east", "16.0", "0.4", st, &[far_m])), &band));
+    }
+    let red = std70(&high_pass_img(&shot70("g70_red", "sky_east", "16.0", "0.4", G58_STEPS[1], &["clouds.look.air_scale_far_m=1e9"])), &band);
+    let floor = spread(&off);
+    let gains: Vec<f32> = (0..3).map(|i| off[i] - on[i]).collect();
+    let red_gain = off[1] - red;
+
+    let alpha = shot70("g70_alpha", "sky_up", "12.0", "0.7", G58_STEPS[0], &["clouds.debug_view=4"]);
+    let full = full_of(&alpha);
+    let mask: Vec<bool> = alpha.pixels().map(|p| p[0] as f32 / full > 0.95).collect();
+    let nn = mask.iter().filter(|b| **b).count();
+    let base: Vec<f32> = G58_STEPS.iter().enumerate().map(|(i, st)| darkest5(&shot70(&format!("g70_base{i}"), "sky_up", "12.0", "0.7", st, &[]), &mask).0).collect();
+    let base_on = darkest5(&shot70("g70_base_on", "sky_up", "12.0", "0.7", G58_STEPS[1], &[far_m]), &mask).0;
+    let base_red = darkest5(&shot70("g70_base_red", "sky_up", "12.0", "0.7", G58_STEPS[1], &["clouds.look.air_scale_far_m=2000"]), &mask).0;
+    let nfloor = spread(&base).max(1.0); // ponytail: one 8-bit level, the image's quantisation, when the patterns agree to the float
+    let (d_on, d_red) = ((base_on - base[1]).abs(), (base_red - base[1]).abs());
+
+    println!("G70 far band {n} px; luma high-pass std E {off:.3?} (floor = spread {floor:.3}), with air_scale_far_m 20000 {on:.3?}; reduction {gains:.3?} (budget > 3 x floor = {:.3}); red arm (1e9) std {red:.3}, reduction {red_gain:.3}", 3.0 * floor);
+    println!("G70 near bases ({nn} opaque px) darkest 5% luma E {base:.2?} (floor = spread {nfloor:.3}), with 20000 {base_on:.2}, change {d_on:.3} (budget <= floor); red arm (2000) {base_red:.2}, change {d_red:.3}");
+    let mut f = vec![];
+    if n < 3000 { f.push(format!("far band too small: {n} px")); }
+    if nn < 5000 { f.push(format!("too little opaque cloud to measure: {nn} px")); }
+    if gains.iter().any(|g| *g <= 3.0 * floor) { f.push(format!("far std reduction {gains:.3?} is not beyond 3 x floor {:.3}", 3.0 * floor)); }
+    if d_on > nfloor { f.push(format!("the near bases moved by {d_on:.3} > floor {nfloor:.3}")); }
+    if red_gain > 3.0 * floor { f.push(format!("far red arm passes the budget: {red_gain:.3}; the gate cannot fail")); }
+    if d_red <= nfloor { f.push(format!("near red arm stays within the floor: {d_red:.3} <= {nfloor:.3}; the near check cannot fail")); }
+    finish("G70", f);
 }

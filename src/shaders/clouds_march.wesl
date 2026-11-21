@@ -262,6 +262,16 @@ fn none() -> MarchOut {
     return MarchOut(select(vec4(0.0), vec4(0.0, 0.0, 0.0, 1.0), u.debug != 0u), 0.0, vec4(0.0));
 }
 
+// clouds.look.air_scale at a cloud `d` metres away. Without AIR_FAR (clouds.look.air_scale_far_m is 0) it is air_scale: the far term is compiled in
+// only while the knob is on (a runtime branch let the compiler contract the march differently, 1 level at one pixel).
+// With it the scale returns to 1 with the distance, smoothstep over 0.25..1 of air_scale_far_m, so far clouds keep their haze.
+// ponytail: the 0.25 start keeps near bases at air_scale; upgrade path: by the air's optical depth.
+@if(!AIR_FAR)
+fn air_scale_at(u: Clouds, d: f32) -> f32 { return u.air_scale; }
+
+@if(AIR_FAR)
+fn air_scale_at(u: Clouds, d: f32) -> f32 { return mix(u.air_scale, 1.0, smoothstep(0.25 * u.air_scale_far_m, u.air_scale_far_m, d)); }
+
 @fragment
 fn march(in: FullscreenVertexOutput) -> MarchOut {
     // HZD 4x4: this target is 1/4 x 1/4 of the render size; each texel marches one pixel of its 4x4 block, offset by the frame.
@@ -508,7 +518,7 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     let s_sky = sample_sky_view_lut(rc, direction_world_to_atmosphere(d));
     // clouds.look.air_scale scales the in-scatter only, never t_air: a look knob for hosts whose cloud bases should read neutral grey
     // rather than navy. Physically that air is there, and it still dims what is behind it.
-    let s_air = min(s_sky * (vec3(1.0) - t_air) / max(vec3(1.0) - t_inf, vec3(1e-4)), s_sky) * u.air_scale;
+    let s_air = min(s_sky * (vec3(1.0) - t_air) / max(vec3(1.0) - t_inf, vec3(1e-4)), s_sky) * air_scale_at(u, tc);
 
     var rgb = lum * t_air * view.exposure;
     if u.debug != 0u {

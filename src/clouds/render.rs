@@ -130,6 +130,8 @@ pub struct CloudGpu {
     /// clouds.high: on (1) / off (0), shell altitude m, tile m, coverage, optical depth overhead, wind multiplier, mode (0 cirrus .. 1 altocumulus), stretch. See clouds_composite.wesl `high_layer`.
     pub high_on: u32, pub high_alt: f32, pub high_tile: f32, pub high_cover: f32,
     pub high_od: f32, pub high_wind: f32, pub high_mode: f32, pub high_stretch: f32,
+    /// clouds.look.air_scale_far_m: distance (m) at which the in-scatter scale is back to 1 (0 = air_scale at every distance). See clouds_march.wesl.
+    pub air_scale_far_m: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
@@ -252,7 +254,7 @@ const PASSES: [&str; 7] = ["shadow", "march", "resolve", "shaft_march", "shaft_r
 #[derive(Resource)]
 struct CloudRender {
     atmo: BindGroupLayoutDescriptor, cloud: BindGroupLayoutDescriptor, composite: BindGroupLayoutDescriptor, resolve: BindGroupLayoutDescriptor,
-    march: CachedRenderPipelineId, shadow_layout: BindGroupLayoutDescriptor, shadow_pipeline: CachedRenderPipelineId, shadow_ubo: UniformBuffer<ShadowGpu>,
+    march: CachedRenderPipelineId, march_shader: Handle<Shader>, shadow_layout: BindGroupLayoutDescriptor, shadow_pipeline: CachedRenderPipelineId, shadow_ubo: UniformBuffer<ShadowGpu>,
     shadow_present_layout: BindGroupLayoutDescriptor, shadow_present_pipeline: CachedRenderPipelineId, shadow_present_ubo: UniformBuffer<ShadowPresentGpu>, shadow_far_ubo: UniformBuffer<ShadowGpu>,
     storm_ubo: UniformBuffer<StormGpu>, flash_ubo: UniformBuffer<FlashGpu>, resolve_pipeline: CachedRenderPipelineId, composite_shader: Handle<Shader>, fullscreen: FullscreenShader,
     repeat: Sampler, clamp: Sampler, ubo: UniformBuffer<CloudGpu>, renderer: Entity,
@@ -359,7 +361,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
     let renderer = commands.spawn(Name::new("CloudRenderer")).id();
     let shaft_renderer = commands.spawn(Name::new("CloudShaftRenderer")).id();
     commands.insert_resource(CloudRender {
-        atmo, cloud, composite, resolve, march, shadow_layout, shadow_pipeline, shadow_ubo: UniformBuffer::default(), shadow_present_layout, shadow_present_pipeline, shadow_present_ubo: UniformBuffer::default(), shadow_far_ubo: UniformBuffer::default(), storm_ubo: UniformBuffer::default(), flash_ubo: UniformBuffer::default(), resolve_pipeline, composite_shader: assets.load(COMPOSITE), fullscreen: fullscreen.clone(),
+        atmo, cloud, composite, resolve, march, march_shader: assets.load(MARCH), shadow_layout, shadow_pipeline, shadow_ubo: UniformBuffer::default(), shadow_present_layout, shadow_present_pipeline, shadow_present_ubo: UniformBuffer::default(), shadow_far_ubo: UniformBuffer::default(), storm_ubo: UniformBuffer::default(), flash_ubo: UniformBuffer::default(), resolve_pipeline, composite_shader: assets.load(COMPOSITE), fullscreen: fullscreen.clone(),
         repeat: sampler(AddressMode::Repeat), clamp: sampler(AddressMode::ClampToEdge), ubo: UniformBuffer::default(), renderer,
         composite_pipelines: HashMap::new(),
         shaft_layout, shaft_comp, shaft_march, shaft_resolve, shaft_shader: assets.load(SHAFT_COMP), shaft_ubo: UniformBuffer::default(), shaft_renderer, shaft_pipelines: HashMap::new(),
@@ -594,10 +596,26 @@ fn skipped(_pass: &str) -> bool { false }
 fn clouds_march(
     view: ViewQuery<(&CloudTextures, &CloudBindGroups, &DynamicUniformIndex<GpuAtmosphere>, &DynamicUniformIndex<GpuAtmosphereSettings>, &AtmosphereTransformsOffset, &ViewUniformOffset)>,
     render: Option<Res<CloudRender>>, params: Option<Res<CloudParams>>, images: Res<RenderAssets<GpuImage>>, cache: Res<PipelineCache>, mut ctx: RenderContext,
-    drawn: Local<std::sync::atomic::AtomicU32>, frame: Res<FrameCount>, timing: Option<Res<PassTiming>>,
+    drawn: Local<std::sync::atomic::AtomicU32>, frame: Res<FrameCount>, timing: Option<Res<PassTiming>>, mut march_far: Local<Option<CachedRenderPipelineId>>,
 ) {
     let Some(render) = render else { return };
-    let Some(pipeline) = cache.get_render_pipeline(render.march) else { return };
+    // The far term of clouds.look.air_scale is compiled in only while air_scale_far_m is on (clouds_march.wesl `air_scale_at`): a second march pipeline, queued the first time.
+    let far = params.as_ref().is_some_and(|p| p.gpu.air_scale_far_m > 0.0);
+    let id = if far {
+        *march_far.get_or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
+            label: Some("cloud_march_far_air".into()),
+            layout: vec![render.atmo.clone(), render.cloud.clone()],
+            vertex: render.fullscreen.to_vertex_state(),
+            fragment: Some(FragmentState {
+                shader: render.march_shader.clone(), entry_point: Some("march".into()), shader_defs: vec!["AIR_FAR".into()],
+                targets: vec![Some(ColorTargetState { format: TextureFormat::Rgba16Float, blend: None, write_mask: ColorWrites::ALL }),
+                    Some(ColorTargetState { format: TextureFormat::R32Float, blend: None, write_mask: ColorWrites::ALL }),
+                    Some(ColorTargetState { format: TextureFormat::Rgba16Float, blend: None, write_mask: ColorWrites::ALL })], ..default()
+            }),
+            ..default()
+        }))
+    } else { render.march };
+    let Some(pipeline) = cache.get_render_pipeline(id) else { return };
     let ts = |i: u32| timing.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.qs, beginning_of_pass_write_index: Some(2 * i), end_of_pass_write_index: Some(2 * i + 1) });
     let (tex, bg, atmo_i, settings_i, transforms_i, view_i) = view.into_inner();
     // Cloud shadow cookie: once per frame (the first view). The band draw goes into the back image (every `shadow_every` frames' cycle,
