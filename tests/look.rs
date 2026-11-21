@@ -20,6 +20,7 @@
 //! G66: `clouds.noise.perlin_worley_remap` billows the outline: the roughness P^2/A of the alpha probe's 0.5 contour is higher with the remapped base tile, by more than the jitter-pattern spread; `skip_empty` still changes no pixel with it on.
 //! G67: `clouds.high.enabled` puts a high cloud layer in the blue gaps: pixels above 30 deg elevation with no cumulus change by more than the jitter-pattern floor; off, nothing changes.
 //! G68: the high layer's parallax: with the camera 2 km to the side, its image shifts less than the cumulus's, as its height demands.
+//! G69: `clouds.shadow_far_m` puts cloud shadows on far terrain: the luma variance of the terrain band 15-60 km away is higher with the far cookie on, beyond the jitter-pattern floor; the band under 8 km is bit-identical.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -1004,4 +1005,86 @@ fn g68_high_layer_shifts_less_than_the_cumulus() {
     if r1 { f.push(format!("red arm meets budget (1): {} vs {p9:.1}; the gate cannot fail", low.0)); }
     if r2 { f.push(format!("red arm meets budget (2): {} vs {p6:.1}; the gate cannot fail", low.0)); }
     finish("G68", f);
+}
+
+/// G69: the far cloud-shadow cookie. `--mountains`, pose mtn_west (camera 250 m up at x = -15 km looking east), 16 h, coverage 0.4 (storms and
+/// ground fog off), 960x540. Bands from the terrain itself: each pixel's ray is marched against `terrain::mountains()` and a pixel counts when it
+/// hits inside the 48 km grid at a distance of 15-60 km (far) or under 8 km (near), and every pixel in its 7x7 neighbourhood does too (a silhouette
+/// is neither). 8 km is the near cookie's inner 80%, where the far one fades in (`shadow_far_blend` 0.2 of its 10 km half-width); 15 km is
+/// beyond its edge, where only the far one shadows.
+/// Metric (far): luma variance over the band. Floor: the spread (max - min) of that variance over the layer-off frames of the three jitter
+/// patterns (`resolve.jitter_step`, 0.618034 / 0.7 / 0.382). Budget: the far cookie must raise the variance, at each pattern, by more than three
+/// times that floor, a stated margin over the pattern noise. Metric (near): the largest channel difference over the near band between the far
+/// cookie on and off, at each pattern; budget 0, bit-identical.
+/// Red arms: `shadow_far_m=0` set explicitly (another pattern) must read a gain of exactly 0, which fails the far budget; `shadow_far_blend` 0.5
+/// (the fade starts at 5 km, inside the near band) must change the near band, which fails the near budget.
+fn shot69(label: &str, step: &str, sets: &[&str]) -> RgbImage {
+    let st = format!("resolve.jitter_step={step}");
+    let mut a = vec!["--mountains", "--hour", "16.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "clouds.coverage_override=0.4", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", &st];
+    for s in sets { a.extend(["--set", *s]); }
+    read(&shoot(label, "mtn_west", &a), "mtn_west")
+}
+
+/// Distance along each pixel's ray to the mountains' terrain (None: no hit inside the grid within 80 km).
+fn terrain_depth(w: u32, h: u32) -> Vec<Option<f32>> {
+    use nephthene::core::rain::Ground;
+    let g = w::terrain::mountains();
+    let half = g.w as f32 * g.cell_m / 2.0;
+    let (pos, look) = (Vec3::new(-15000.0, 250.0, 0.0), Vec3::new(0.0, 1600.0, 0.0));
+    (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
+        let d = pose_ray(pos, look, 60.0, x as f32 + 0.5, y as f32 + 0.5, (w as f32, h as f32));
+        let mut t = 0.0f32;
+        while t < 80000.0 {
+            let p = pos + d * t;
+            if p.x.abs() > half || p.z.abs() > half { return None; }
+            if p.y < g.height(p.x, p.z) { return Some(t); }
+            t += 25.0 + 0.003 * t;
+        }
+        None
+    }).collect()
+}
+
+fn band69(depth: &[Option<f32>], (w, h): (i32, i32), lo: f32, hi: f32) -> Vec<bool> {
+    let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && depth[(y * w + x) as usize].is_some_and(|t| t >= lo && t < hi);
+    (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| (-3..=3).all(|j| (-3..=3).all(|i| inside(x + i, y + j)))).collect()
+}
+
+fn variance69(im: &RgbImage, mask: &[bool]) -> f32 {
+    let l: Vec<f32> = im.pixels().zip(mask).filter(|(_, m)| **m).map(|(p, _)| luma(p)).collect();
+    let m = mean(&l);
+    l.iter().map(|v| (v - m) * (v - m)).sum::<f32>() / l.len().max(1) as f32
+}
+
+fn masked_max_diff(a: &RgbImage, b: &RgbImage, mask: &[bool]) -> u8 {
+    a.pixels().zip(b.pixels()).zip(mask).filter(|(_, m)| **m).flat_map(|((p, q), _)| (0..3).map(move |c| p[c].abs_diff(q[c]))).max().unwrap_or(0)
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g69_far_shadows_vary_the_far_terrain() {
+    let (w, h) = (960u32, 540u32);
+    let depth = terrain_depth(w, h);
+    let (far, near) = (band69(&depth, (w as i32, h as i32), 15000.0, 60000.0), band69(&depth, (w as i32, h as i32), 0.0, 8000.0));
+    let (nf, nn) = (far.iter().filter(|b| **b).count(), near.iter().filter(|b| **b).count());
+    let off: Vec<RgbImage> = G58_STEPS.iter().enumerate().map(|(i, st)| shot69(&format!("g69_off{i}"), st, &[])).collect();
+    let on: Vec<RgbImage> = G58_STEPS.iter().enumerate().map(|(i, st)| shot69(&format!("g69_on{i}"), st, &["clouds.shadow_far_m=80000"])).collect();
+    let v_off: Vec<f32> = off.iter().map(|im| variance69(im, &far)).collect();
+    let v_on: Vec<f32> = on.iter().map(|im| variance69(im, &far)).collect();
+    let floor = v_off.iter().cloned().fold(f32::MIN, f32::max) - v_off.iter().cloned().fold(f32::MAX, f32::min);
+    let gains: Vec<f32> = (0..3).map(|i| v_on[i] - v_off[i]).collect();
+    let near_diff: Vec<u8> = (0..3).map(|i| masked_max_diff(&on[i], &off[i], &near)).collect();
+    let red = shot69("g69_red", G58_STEPS[1], &["clouds.shadow_far_m=0"]);
+    let red_gain = variance69(&red, &far) - v_off[1];
+    let wide = shot69("g69_wide", G58_STEPS[1], &["clouds.shadow_far_m=80000", "clouds.shadow_far_blend=0.5"]);
+    let wide_near = masked_max_diff(&wide, &off[1], &near);
+    let budget = 3.0 * floor;
+    println!("G69 far band {nf} px, near band {nn} px; far luma variance off {v_off:.2?}, on {v_on:.2?}; gain {gains:.2?}; floor (off spread over 3 patterns) {floor:.3}; budget gain > 3 x floor = {budget:.3}");
+    println!("G69 near band max difference on vs off {near_diff:?} (budget 0); red arms: shadow_far_m=0 gain {red_gain:.3} (must fail the budget), blend 0.5 near difference {wide_near} (must be > 0)");
+    let mut f = vec![];
+    if nf < 2000 || nn < 2000 { f.push(format!("bands too small: far {nf}, near {nn}")); }
+    if gains.iter().any(|g| *g <= budget) { f.push(format!("the far cookie raises the far variance by {gains:.2?}, not beyond the budget {budget:.3}")); }
+    if near_diff.iter().any(|d| *d != 0) { f.push(format!("the near band changed: {near_diff:?}")); }
+    if red_gain > budget { f.push(format!("red arm (far_m 0) passes the far budget: {red_gain:.3}; the gate cannot fail")); }
+    if wide_near == 0 { f.push("red arm (blend 0.5) leaves the near band alone; the near check cannot fail".to_string()); }
+    finish("G69", f);
 }

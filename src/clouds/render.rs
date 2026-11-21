@@ -191,6 +191,9 @@ pub struct CloudParams {
     pub shadow_present: ShadowPresentGpu,
     /// Incremental redraw: this frame redraws band `.0` of `.1` horizontal bands of the cookie (config clouds.shadow_every bands, one per frame).
     pub shadow_band: (u32, u32),
+    /// Far cloud-shadow cookie (clouds.shadow_far_m; docs/plans/far_shadows.md): the cycle being drawn goes into `far_back` at `far_draw_gpu` (band
+    /// `far_band` of its bands, when `far_draw`); `far_done` is the last finished one, at `far_gpu`. No present pass: the fog reads `far_done` and its frame together.
+    pub far_back: Handle<Image>, pub far_done: Handle<Image>, pub far_draw_gpu: ShadowGpu, pub far_gpu: ShadowGpu, pub far_draw: bool, pub far_band: (u32, u32),
     /// Rain shafts (clouds_shaft.wesl): uniform and the R32Float ground heights it stops on.
     pub shaft: ShaftGpu, pub ground: Handle<Image>,
     /// Selected storm cells (storms.rs).
@@ -250,7 +253,7 @@ const PASSES: [&str; 7] = ["shadow", "march", "resolve", "shaft_march", "shaft_r
 struct CloudRender {
     atmo: BindGroupLayoutDescriptor, cloud: BindGroupLayoutDescriptor, composite: BindGroupLayoutDescriptor, resolve: BindGroupLayoutDescriptor,
     march: CachedRenderPipelineId, shadow_layout: BindGroupLayoutDescriptor, shadow_pipeline: CachedRenderPipelineId, shadow_ubo: UniformBuffer<ShadowGpu>,
-    shadow_present_layout: BindGroupLayoutDescriptor, shadow_present_pipeline: CachedRenderPipelineId, shadow_present_ubo: UniformBuffer<ShadowPresentGpu>,
+    shadow_present_layout: BindGroupLayoutDescriptor, shadow_present_pipeline: CachedRenderPipelineId, shadow_present_ubo: UniformBuffer<ShadowPresentGpu>, shadow_far_ubo: UniformBuffer<ShadowGpu>,
     storm_ubo: UniformBuffer<StormGpu>, flash_ubo: UniformBuffer<FlashGpu>, resolve_pipeline: CachedRenderPipelineId, composite_shader: Handle<Shader>, fullscreen: FullscreenShader,
     repeat: Sampler, clamp: Sampler, ubo: UniformBuffer<CloudGpu>, renderer: Entity,
     composite_pipelines: HashMap<(u32, TextureFormat), CachedRenderPipelineId>,
@@ -356,7 +359,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
     let renderer = commands.spawn(Name::new("CloudRenderer")).id();
     let shaft_renderer = commands.spawn(Name::new("CloudShaftRenderer")).id();
     commands.insert_resource(CloudRender {
-        atmo, cloud, composite, resolve, march, shadow_layout, shadow_pipeline, shadow_ubo: UniformBuffer::default(), shadow_present_layout, shadow_present_pipeline, shadow_present_ubo: UniformBuffer::default(), storm_ubo: UniformBuffer::default(), flash_ubo: UniformBuffer::default(), resolve_pipeline, composite_shader: assets.load(COMPOSITE), fullscreen: fullscreen.clone(),
+        atmo, cloud, composite, resolve, march, shadow_layout, shadow_pipeline, shadow_ubo: UniformBuffer::default(), shadow_present_layout, shadow_present_pipeline, shadow_present_ubo: UniformBuffer::default(), shadow_far_ubo: UniformBuffer::default(), storm_ubo: UniformBuffer::default(), flash_ubo: UniformBuffer::default(), resolve_pipeline, composite_shader: assets.load(COMPOSITE), fullscreen: fullscreen.clone(),
         repeat: sampler(AddressMode::Repeat), clamp: sampler(AddressMode::ClampToEdge), ubo: UniformBuffer::default(), renderer,
         composite_pipelines: HashMap::new(),
         shaft_layout, shaft_comp, shaft_march, shaft_resolve, shaft_shader: assets.load(SHAFT_COMP), shaft_ubo: UniformBuffer::default(), shaft_renderer, shaft_pipelines: HashMap::new(),
@@ -377,7 +380,7 @@ struct CloudHistory { clip_from_view: Mat4, rot_inv: Mat4, cam: Vec3, size: UVec
 struct CloudResolveUbo(UniformBuffer<ResolveGpu>);
 
 #[derive(Component)]
-struct CloudBindGroups { atmo: BindGroup, cloud: BindGroup, composite: BindGroup, resolve: BindGroup, shadow: Option<BindGroup>, shadow_present: Option<BindGroup>, shaft: Option<BindGroup>, shaft_resolve: BindGroup, shaft_comp: BindGroup }
+struct CloudBindGroups { atmo: BindGroup, cloud: BindGroup, composite: BindGroup, resolve: BindGroup, shadow: Option<BindGroup>, shadow_far: Option<BindGroup>, shadow_present: Option<BindGroup>, shaft: Option<BindGroup>, shaft_resolve: BindGroup, shaft_comp: BindGroup }
 
 fn prepare_textures_and_uniform(
     mut commands: Commands, params: Option<Res<CloudParams>>, render: Option<ResMut<CloudRender>>, frame: Res<FrameCount>,
@@ -386,6 +389,8 @@ fn prepare_textures_and_uniform(
     let (Some(params), Some(mut render)) = (params, render) else { return };
     render.shadow_ubo.set(params.shadow_draw_gpu);
     render.shadow_ubo.write_buffer(&device, &queue);
+    render.shadow_far_ubo.set(params.far_draw_gpu);
+    render.shadow_far_ubo.write_buffer(&device, &queue);
     render.shadow_present_ubo.set(params.shadow_present);
     render.shadow_present_ubo.write_buffer(&device, &queue);
     render.storm_ubo.set(params.storm);
@@ -547,6 +552,7 @@ fn prepare_bind_groups(
             ru, &tex.cur.default_view, &tex.t.default_view, &tex.read.default_view, &render.clamp, &tex.cread.default_view,
         )));
         let shadow = render.shadow_ubo.binding().map(|b| device.create_bind_group("cloud_shadow", &cache.get_bind_group_layout(&render.shadow_layout), &BindGroupEntries::sequential((b,))));
+        let shadow_far = render.shadow_far_ubo.binding().map(|b| device.create_bind_group("cloud_shadow_far", &cache.get_bind_group_layout(&render.shadow_layout), &BindGroupEntries::sequential((b,))));
         let shadow_present = match (render.shadow_present_ubo.binding(), images.get(&params.shadow_done), images.get(&params.shadow_prev)) {
             (Some(b), Some(done), Some(prev)) => Some(device.create_bind_group("cloud_shadow_present", &cache.get_bind_group_layout(&render.shadow_present_layout), &BindGroupEntries::sequential((
                 b, &done.texture_view, &prev.texture_view, &render.clamp,
@@ -560,7 +566,7 @@ fn prepare_bind_groups(
         let shaft_comp = device.create_bind_group("cloud_shaft_comp", &cache.get_bind_group_layout(&render.shaft_comp), &BindGroupEntries::sequential((
             &tex.swrite.default_view, &tex.st.default_view, &render.clamp,
         )));
-        commands.entity(e).insert(CloudBindGroups { atmo: atmo_bg, cloud, composite, resolve, shadow, shadow_present, shaft, shaft_resolve, shaft_comp });
+        commands.entity(e).insert(CloudBindGroups { atmo: atmo_bg, cloud, composite, resolve, shadow, shadow_far, shadow_present, shaft, shaft_resolve, shaft_comp });
     }
 }
 
@@ -606,6 +612,24 @@ fn clouds_march(
                     label: Some("cloud_shadow"),
                     color_attachments: &[Some(RenderPassColorAttachment { view: &img.texture_view, depth_slice: None, resolve_target: None, ops: Operations { load, store: StoreOp::Store } })],
                     depth_stencil_attachment: None, timestamp_writes: ts(0), occlusion_query_set: None, multiview_mask: None,
+                });
+                if bands > 1 {
+                    let h = img.texture.height();
+                    pass.set_scissor_rect(0, h * band / bands, img.texture.width(), h * (band + 1) / bands - h * band / bands);
+                }
+                pass.set_pipeline(sp);
+                pass.set_bind_group(0, &bg.cloud, &[]);
+                pass.set_bind_group(1, sbg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            // Far cookie: one band per frame into its back image, only while clouds.shadow_far_m > 0 (no timer: the cost gate times the near passes).
+            if let (true, Some(sp), Some(sbg), Some(img)) = (params.far_draw, cache.get_render_pipeline(render.shadow_pipeline), &bg.shadow_far, images.get(&params.far_back)) {
+                let (band, bands) = (params.far_band.0, params.far_band.1.max(1));
+                let load = if bands > 1 { LoadOp::Load } else { LoadOp::Clear(default()) };
+                let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+                    label: Some("cloud_shadow_far"),
+                    color_attachments: &[Some(RenderPassColorAttachment { view: &img.texture_view, depth_slice: None, resolve_target: None, ops: Operations { load, store: StoreOp::Store } })],
+                    depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
                 });
                 if bands > 1 {
                     let h = img.texture.height();

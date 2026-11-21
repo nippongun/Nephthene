@@ -91,6 +91,14 @@ struct Fog {
     // 1 = clouds behind a surface mask its correction (test switch); 1 = the sun's shadow cascades shadow the air (sky.scene_shadow).
     occ_mask_behind: f32,
     occ_scene: f32,
+    // Far cloud-shadow cookie (clouds.shadow_far_m): its light-plane frame, on / off, the direct-sun share of a surface's colour it removes, and the outer share of the near cookie's half-width over which it fades in.
+    sh_far_origin: vec3<f32>,
+    sh_far_half: f32,
+    sh_far_right: vec3<f32>,
+    sh_far_on: f32,
+    sh_far_up: vec3<f32>,
+    sh_far_direct: f32,
+    sh_far_blend: f32,
 }
 
 @group(1) @binding(0) var<uniform> f: Fog;
@@ -107,6 +115,8 @@ struct Fog {
 @group(1) @binding(7) var noise_smp: sampler;
 // The cloud composite's colour (premultiplied, alpha = cloud opacity); zeros when clouds are off.
 @group(1) @binding(8) var cloud_rgba: texture_2d<f32>;
+// The far cloud-shadow cookie (R8, 1 = sunlit); a 1x1 white image when clouds.shadow_far_m is 0.
+@group(1) @binding(9) var cookie_far: texture_2d<f32>;
 // Composite pass: the half-resolution march (premultiplied fog, surface distance per texel).
 // march_low only: the scene after the main pass, and after the opaque pass only (before transparents); see the bound in march_low.
 @group(2) @binding(5) var scene: texture_2d<f32>;
@@ -240,12 +250,43 @@ fn fog_density(texel: vec4<f32>, g: f32, y: f32, dtop: f32, n: f32) -> f32 {
     return (f.sigma * pool + f.sigma_shallow * mist) * base;
 }
 
-// Cloud shadow cookie (nephthene_core shadow_*): sun transmittance through the cloud layer above p, 1 when there is no cookie.
-fn cloud_shadow(p: vec3<f32>) -> f32 {
+// Near cloud shadow cookie (nephthene_core shadow_*): sun transmittance through the cloud layer above p, 1 when there is no cookie.
+fn cloud_shadow_near(p: vec3<f32>) -> f32 {
     if f.sh_on <= 0.0 { return 1.0; }
     let l = vec2(dot(p - f.sh_origin, f.sh_right), dot(p - f.sh_origin, f.sh_up)) / f.sh_half;
     if any(abs(l) > vec2(1.0)) { return 1.0; }
     return textureSampleLevel(cookie, smp, vec2(0.5 - 0.5 * l.x, 0.5 + 0.5 * l.y), 0.0).r;
+}
+
+// Far cookie (clouds.shadow_far_m): the same light-plane map, coarser and wider; 1 outside it.
+fn cloud_shadow_far(p: vec3<f32>) -> f32 {
+    let l = vec2(dot(p - f.sh_far_origin, f.sh_far_right), dot(p - f.sh_far_origin, f.sh_far_up)) / f.sh_far_half;
+    if any(abs(l) > vec2(1.0)) { return 1.0; }
+    return textureSampleLevel(cookie_far, smp, vec2(0.5 - 0.5 * l.x, 0.5 + 0.5 * l.y), 0.0).r;
+}
+
+// Share of the far cookie at p: 0 inside the near cookie's inner (1 - sh_far_blend) of its half-width, 1 at its edge and beyond.
+fn far_weight(p: vec3<f32>) -> f32 {
+    let l = vec2(dot(p - f.sh_origin, f.sh_right), dot(p - f.sh_origin, f.sh_up)) / f.sh_half;
+    return smoothstep(1.0 - f.sh_far_blend, 1.0, max(abs(l.x), abs(l.y)));
+}
+
+// Cloud shadow cookie: the near one, fading into the far one toward and beyond its edge (the near one alone when the far one is off).
+fn cloud_shadow(p: vec3<f32>) -> f32 {
+    let near = cloud_shadow_near(p);
+    if f.sh_far_on <= 0.0 || f.sh_on <= 0.0 { return near; }
+    let w = far_weight(p);
+    if w <= 0.0 { return near; }
+    return mix(near, cloud_shadow_far(p), w);
+}
+
+// Share of a surface's colour the far cookie takes away at p: the direct-sun share, where the far cookie shadows it, under the near cookie's own
+// light (inside the fade the light's cookie has already darkened the surface by the near value). 0 inside the near cookie and when the far one is off.
+fn far_shade(p: vec3<f32>) -> f32 {
+    if f.sh_far_on <= 0.0 || f.sh_on <= 0.0 { return 0.0; }
+    let w = far_weight(p);
+    if w <= 0.0 { return 0.0; }
+    return f.sh_far_direct * w * (1.0 - cloud_shadow_far(p)) * cloud_shadow_near(p);
 }
 
 // Mean sky radiance over the upper hemisphere: 3 rings x 8 azimuths of the sky-view LUT, weighted by ring solid angle. A low sun leaves
@@ -351,6 +392,13 @@ fn march_low(in: FullscreenVertexOutput) -> Low {
     if occ && (t_scene > 0.0 || f.occ_cloud > 0.0) {
         let a_ap = sample_aerial_view_lut(in.uv, t_occ) * view.exposure;
         x_ap = shadowed(eye, d, t_occ, pcg(u32(in.position.x) + 4096u * u32(in.position.y) + f.frame * 16777619u + 7u)) * (vec3(1.0) - kept(dot(d, f.sun_dir))) * a_ap;
+        // Far cloud shadow on the surface itself: the light's cookie ends at the near cookie's edge, so the far cookie's direct-sun share comes off the
+        // surface's own light here: the scene colour less the aerial in-scatter on the way to it (which the term above already shadows).
+        if f.sh_far_on > 0.0 && t_scene > 0.0 {
+            let dims0 = vec2<f32>(textureDimensions(scene));
+            let fin0 = textureLoad(scene, vec2<i32>(clamp(in.uv * dims0, vec2(0.0), dims0 - 1.0)), 0).rgb;
+            x_ap += far_shade(eye + d * t_scene) * max(fin0 - a_ap, vec3(0.0));
+        }
         // Only what the transparents in front let through (sky.cloud_shafts_unbounded off): the in-scatter sits in the opaque scene, and
         // alpha-blended glass (which writes no depth) passes a share of it, final / opaque per channel. Without this the full correction
         // came off a glass pixel that holds a fraction of it: negative, black and red cloud-shaped cut-outs in window glass.

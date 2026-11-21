@@ -84,10 +84,17 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
     let shadow_done = images.add(shadow.clone()); let shadow_prev = images.add(shadow.clone());
     let shadow = images.add(shadow);
     for e in &sun { commands.entity(e).insert(DirectionalLightTexture { image: shadow.clone(), tiled: false }); }
+    // Far cookie (clouds.shadow_far_m): two white images, drawn into alternately; the fog pass reads the finished one.
+    let mut far = Image::new_fill(Extent3d { width: c.shadow_far_res.max(1), height: c.shadow_far_res.max(1), depth_or_array_layers: 1 }, TextureDimension::D2, &[255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
+    far.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
+    far.sampler = bevy::image::ImageSampler::linear();
+    let (far_back, far_done) = (images.add(far.clone()), images.add(far));
+    let far_gpu = ShadowGpu { half_m: c.shadow_far_m.max(1.0), strength: c.shadow_strength, samples: c.shadow_samples, ..default() };
     let (r, sh, n) = (&cfg.rain, &cfg.shafts, &c.noise);
     let shadow_gpu = ShadowGpu { half_m: c.shadow_half_m, strength: c.shadow_strength, samples: c.shadow_samples, ..default() };
     commands.insert_resource(CloudParams {
         shadow, shadow_back, shadow_done, shadow_prev, shadow_gpu, shadow_prev_gpu: shadow_gpu, shadow_draw_gpu: shadow_gpu, shadow_present: default(), shadow_draw: true, shadow_band: (0, 1),
+        far_back, far_done, far_draw_gpu: far_gpu, far_gpu, far_draw: false, far_band: (0, 1),
         shaft: ShaftGpu { scale: c.shaft_scale, slant: Vec2::ZERO, g_cell: grid.cell_m, g_min: Vec2::new(grid.min_x, grid.max_z), g_w: grid.w, g_h: grid.h,
             precip_lo: r.precip_lo, precip_hi: r.precip_hi, sigma: sh.sigma, near_m: sh.near_m, fade_m: sh.fade_m, max_m: sh.max_m, xz_m: sh.xz_m, y_m: sh.y_m,
             ground_keep: sh.ground_keep, cloud_lo: sh.cloud_lo, cloud_hi: sh.cloud_hi, streak_lo: sh.streak_lo, streak_hi: sh.streak_hi, gap: sh.gap,
@@ -150,6 +157,17 @@ pub(crate) fn drive(
             soft: c.shadow_soft_px / c.shadow_res as f32,
         };
         (t.translation, t.scale) = (m.shadow_gpu.origin, Vec3::splat(wx.cfg.clouds.shadow_half_m));
+        // Far cookie, the same cycle as the near one (bands, then the swap) at its own pace; half_m 0 = off. The sun's axes are the near cookie's.
+        let far_every = c.shadow_far_every.max(1);
+        m.far_draw = c.shadow_far_m > 0.0;
+        m.far_band = (frame.0 % far_every, far_every);
+        if m.far_draw && frame.0 % far_every == 0 && let Some(p) = cam.iter().next().map(|g| g.translation()) {
+            let m = &mut *m;
+            std::mem::swap(&mut m.far_done, &mut m.far_back);
+            m.far_gpu = m.far_draw_gpu;
+            let (r, u) = (t.right().as_vec3(), t.up().as_vec3());
+            m.far_draw_gpu = ShadowGpu { origin: w::shadow_origin(p, r, u, c.shadow_far_m, c.shadow_far_res.max(1)), half_m: c.shadow_far_m, right: r, up: u, strength: c.shadow_strength, samples: m.shadow_draw_gpu.samples };
+        }
     }
     if let Some((l, t)) = moon.iter().next() { (m.gpu.moon_dir, m.gpu.moon_color) = body(l, t); }
     // Upwind is where the noise comes from: sampling at p - drift moves the shapes downwind.
