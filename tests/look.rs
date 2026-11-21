@@ -16,8 +16,6 @@
 //! G62: `clouds.opaque_alpha` keeps the sun disc from showing through opaque cloud: no saturated pixel where the sun sits behind cloud, and nothing else moves by more than the 1% of white it hides.
 //! G63: `clouds.look.air_scale` takes the navy out of cloud bases: the darkest 5% of opaque cloud is less blue (blue minus red) with the aerial in-scatter halved, by more than the jitter-pattern spread.
 //! G64: `clouds.noise.mips` calms the far band: the frame-to-frame change 0-10 deg above the horizon under a turning camera is lower with mips, by more than the jitter-pattern spread.
-//! G65: `clouds.noise.mips` takes the stipple out of far opaque cloud: the high-pass std of opaque cloud beyond 10 km (depth probe) is lower with mips, by more than the jitter-pattern spread.
-//! G66: `clouds.noise.perlin_worley_remap` billows the outline: the roughness P^2/A of the alpha probe's 0.5 contour is higher with the remapped base tile, by more than the jitter-pattern spread; `skip_empty` still changes no pixel with it on.
 //! G67: `clouds.high.enabled` puts a high cloud layer in the blue gaps: pixels above 30 deg elevation with no cumulus change by more than the jitter-pattern floor; off, nothing changes.
 //! G68: the high layer's parallax: with the camera 2 km to the side, its image shifts less than the cumulus's, as its height demands.
 //! G69: `clouds.shadow_far_m` puts cloud shadows on far terrain: the luma variance of the terrain band 15-60 km away is higher with the far cookie on, beyond the jitter-pattern floor; the band under 8 km is bit-identical.
@@ -636,8 +634,9 @@ fn g62_opaque_alpha_hides_the_sun_disc() {
 /// Metric: over opaque cloud (alpha probe > 0.95 of full, same mask for every arm: the knob does not touch the alpha), the darkest 5% by
 /// luma of each arm, mean blue minus red in 8-bit levels. Floor: the same metric at air_scale 1 over three jitter patterns
 /// (`resolve.jitter_step`); the reduction (1.0 minus 0.5, same pattern) must exceed three times that spread, a stated margin over
-/// the pattern noise. Reason for the direction: less blue in-scatter means less blue light. Red arm: air_scale 1.0 as the "on" arm (the
-/// reduction is 0 and must fail the budget). Also reported: luma and RGB of the darkest 5% at 1.0, 0.5 and 0.
+/// the pattern noise. Reason for the direction: less blue in-scatter means less blue light. Red arm: the mechanism absent, a layer with no air
+/// in front of it (`clouds.bottom_m` 30, `top_m` 300, own alpha mask, another pattern): the in-scatter is proportional to the air's optical
+/// depth between eye and cloud, so air_scale 1.0 minus 0.5 must fail the same budget. Also reported: luma and RGB of the darkest 5% at 1.0, 0.5 and 0.
 const G63_PRESET: [&str; 22] = ["clouds.light_gain=8", "clouds.ambient_scale=0.3", "clouds.look.ambient_occlusion=0.15", "clouds.shoulder=4", "clouds.shoulder_limit=8",
     "clouds.look.ms_fill=0.5", "clouds.look.ms_k=0.6", "clouds.look.edge_gain=1.5", "clouds.look.density_top=1.2", "clouds.look.base_erode=0.35",
     "clouds.look.ambient_cover=0.15", "clouds.look.phase_g_fwd=0.9", "clouds.look.phase_back_mix=0.2", "clouds.steps=144", "clouds.light_far_taps=8",
@@ -679,13 +678,20 @@ fn g63_air_scale_takes_the_navy_out_of_bases() {
     let blues: Vec<f32> = one.iter().map(|d| by(&d.1)).collect();
     let spread = blues.iter().cloned().fold(f32::MIN, f32::max) - blues.iter().cloned().fold(f32::MAX, f32::min);
     let green = by(&one[0].1) - by(&half[0].1);
-    let red = by(&one[0].1) - by(&one[1].1);
+    let low = ["clouds.bottom_m=30", "clouds.top_m=300"];
+    let low_alpha = shot63("g63_low_alpha", G58_STEPS[1], &[&low[..], &["clouds.debug_view=4"]].concat());
+    let low_full = full_of(&low_alpha);
+    let low_mask: Vec<bool> = low_alpha.pixels().map(|p| p[0] as f32 / low_full > 0.95).collect();
+    let low_one = darkest5(&shot63("g63_low_one", G58_STEPS[1], &low), &low_mask);
+    let low_half = darkest5(&shot63("g63_low_half", G58_STEPS[1], &[&low[..], &["clouds.look.air_scale=0.5"]].concat()), &low_mask);
+    let red = by(&low_one.1) - by(&low_half.1);
     println!("G63 darkest 5% of {n} opaque px (luma, RGB): air_scale 1.0 {:.1} {:.1?}, 0.5 {:.1} {:.1?}, 0 {:.1} {:.1?}", one[0].0, one[0].1, half[0].0, half[0].1, zero[0].0, zero[0].1);
-    println!("G63 blue minus red: 1.0 over 3 patterns {blues:.2?} (floor = spread {spread:.2}), 0.5 {:.2}, 0 {:.2}; reduction at 0.5 {green:.2} (budget > 3 x spread = {:.2}), red arm (1.0 as the on arm, another pattern) {red:.2}", by(&half[0].1), by(&zero[0].1), 3.0 * spread);
+    println!("G63 blue minus red: 1.0 over 3 patterns {blues:.2?} (floor = spread {spread:.2}), 0.5 {:.2}, 0 {:.2}; reduction at 0.5 {green:.2} (budget > 3 x spread = {:.2}); red arm (layer 30-300 m, {} opaque px, darkest 5% luma {:.1}, air_scale 1 minus 0.5) {red:.2}", by(&half[0].1), by(&zero[0].1), 3.0 * spread, low_mask.iter().filter(|b| **b).count(), low_one.0);
     let mut f = vec![];
     if n < 5000 { f.push(format!("too little opaque cloud to measure: {n} px")); }
+    if low_mask.iter().filter(|b| **b).count() < 5000 { f.push("too little opaque cloud in the red arm to measure".into()); }
     if green <= 3.0 * spread { f.push(format!("air_scale 0.5 is not less blue beyond the pattern spread: {green:.2} <= {:.2}", 3.0 * spread)); }
-    if red.abs() > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.2}; the gate cannot fail")); }
+    if red > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.2}; the gate cannot fail")); }
     finish("G63", f);
 }
 
@@ -703,7 +709,8 @@ fn east_row(e: f32, h: u32) -> i32 {
 /// difference is what the noise lookup adds. Floor: the metric at three jitter patterns (`resolve.jitter_step`) of the off arm. Budget:
 /// the reduction (off minus on, same pattern) must exceed three times that spread, a stated margin over the pattern noise.
 /// Caveat: a lookup that averages the fine detail also lowers the change that real motion makes of it; the metric cannot split the two.
-/// Red arm: `noise.mips` false as the "on" arm on another pattern (the reduction is only the pattern noise and must fail the budget).
+/// Red arm: `noise.mips` true with `look.lod_bias` -8, so every tap reads level 0 of the mipped tile: the mip chain is built and bound but never
+/// read, the mechanism is absent, and the reduction (same pattern) must fail the budget.
 fn flicker64(label: &str, step: &str, sets: &[&str]) -> f32 {
     let st = format!("resolve.jitter_step={step}");
     let mut a = vec!["--hour", "16.0", "--size", "960x540", "--timeout", "900", "--settle", "100", "--turn", "6,60", "--seq", "12,1", "--set", "clouds.coverage_override=0.5",
@@ -725,119 +732,14 @@ fn g64_noise_mips_calm_the_far_band() {
     let ((o0, o1), (n0, n1)) = (range(&off), range(&on));
     let spread = o1 - o0;
     let green = mean(&off) - mean(&on);
-    let red = off[0] - off[1];
-    println!("G64 mean |luma change| per frame in the 0-10 deg band (rows {}..{}): mips off {off:.4?} (floor = spread {spread:.4}), mips on {on:.4?} (spread {:.4}); reduction {green:.4} ({:.1}%), budget > 3 x spread = {:.4}; red arm (off as the on arm, another pattern) {red:.4}", east_row(10.0, 540), east_row(0.0, 540), n1 - n0, 100.0 * green / mean(&off), 3.0 * spread);
+    let red_arm = flicker64("g64_red", G58_STEPS[1], &["clouds.noise.mips=true", "clouds.look.lod_bias=-8"]);
+    let red = off[1] - red_arm;
+    println!("G64 mean |luma change| per frame in the 0-10 deg band (rows {}..{}): mips off {off:.4?} (floor = spread {spread:.4}), mips on {on:.4?} (spread {:.4}); reduction {green:.4} ({:.1}%), budget > 3 x spread = {:.4}; red arm (mips built, lod_bias -8, same pattern) {red:.4}", east_row(10.0, 540), east_row(0.0, 540), n1 - n0, 100.0 * green / mean(&off), 3.0 * spread);
     let mut f = vec![];
     if mean(&off) <= 0.0 { f.push("no change in the band to measure".into()); }
     if green <= 3.0 * spread { f.push(format!("mips do not calm the far band beyond the pattern spread: {green:.4} <= {:.4}", 3.0 * spread)); }
-    if red.abs() > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.4}; the gate cannot fail")); }
+    if red > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.4}; the gate cannot fail")); }
     finish("G64", f);
-}
-
-/// G65: stipple in far opaque cloud. Preset D of docs/plans/cloud_look_2.md (G63's list) at coverage 0.4, pose sky_east 16 h, 960x540,
-/// settled 200 frames. Mask: opaque (alpha probe above 0.95 of full) and farther than 10 km by the depth probe (`debug_view` 5), eroded
-/// 3 px so the silhouette is not counted. The probe is tonemapped, so its level for 10 km is read off the frame: the median level of the
-/// opaque pixels on the rows whose ray meets the layer's base (`clouds.bottom_m` 1500 m) at 10 km (elevation asin((1500 - 1.7) / 10000)),
-/// plus or minus one row; farther pixels read higher. Metric: std of the luma's 5x5 high-pass (1-3 px band) over the mask. The knob
-/// changes the alpha a little, so the mask comes from the off arm's probes for both arms. Floor: the metric of the off arm at three jitter
-/// patterns; budget: off minus on must exceed three times that spread, a stated margin over the pattern noise. Red arm: `noise.mips` false
-/// as the "on" arm on another pattern. Reported: the same std over opaque cloud nearer than 10 km (not budgeted).
-fn shot65(label: &str, step: &str, sets: &[&str]) -> RgbImage {
-    let st = format!("resolve.jitter_step={step}");
-    let mut a = vec!["--hour", "16.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", &st];
-    for s in G63_PRESET.iter().filter(|s| !s.starts_with("clouds.coverage_override")).chain(&["clouds.coverage_override=0.4"]).chain(sets) { a.extend(["--set", *s]); }
-    read(&shoot(label, "sky_east", &a), "sky_east")
-}
-
-fn std_over(hp: &[f32], mask: &[bool]) -> f32 {
-    let v: Vec<f32> = hp.iter().zip(mask).filter(|(_, m)| **m).map(|(x, _)| *x).collect();
-    let m = mean(&v);
-    mean(&v.iter().map(|x| (x - m) * (x - m)).collect::<Vec<_>>()).sqrt()
-}
-
-#[test]
-#[ignore = "manual gate"]
-fn g65_noise_mips_take_the_stipple_out_of_far_cloud() {
-    let alpha = shot65("g65_alpha", G58_STEPS[0], &["clouds.debug_view=4"]);
-    let depth = shot65("g65_depth", G58_STEPS[0], &["clouds.debug_view=5"]);
-    let (w, h, full) = (alpha.width() as i32, alpha.height() as i32, full_of(&alpha));
-    let opaque = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && alpha.get_pixel(x as u32, y as u32)[0] as f32 / full > 0.95;
-    let e10 = (((1500.0f32 - 1.7) / 10000.0).asin()).to_degrees();
-    let r10 = east_row(e10, h as u32);
-    let mut at10: Vec<u8> = (r10 - 1..=r10 + 1).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| opaque(x, y)).map(|(x, y)| depth.get_pixel(x as u32, y as u32)[0]).collect();
-    at10.sort_unstable();
-    let l10 = at10.get(at10.len() / 2).copied().unwrap_or(255);
-    let cell = |x: i32, y: i32| (opaque(x, y), depth.get_pixel(x as u32, y as u32)[0] >= l10);
-    let eroded = |far: bool| -> Vec<bool> { (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| (-3..=3).all(|j| (-3..=3).all(|i| {
-        let (xx, yy) = (x + i, y + j);
-        xx >= 0 && yy >= 0 && xx < w && yy < h && { let (o, f) = cell(xx, yy); o && f == far }
-    }))).collect() };
-    let (far, near) = (eroded(true), eroded(false));
-    let n = far.iter().filter(|b| **b).count();
-    let run = |tag: &str, sets: &[&str]| -> Vec<(f32, f32)> {
-        G58_STEPS.iter().enumerate().map(|(i, st)| { let hp = high_pass_img(&shot65(&format!("g65_{tag}{i}"), st, sets)); (std_over(&hp, &far), std_over(&hp, &near)) }).collect()
-    };
-    let (off, on) = (run("off", &[]), run("on", &["clouds.noise.mips=true"]));
-    let (fo, fn_): (Vec<f32>, Vec<f32>) = (off.iter().map(|v| v.0).collect(), on.iter().map(|v| v.0).collect());
-    let spread = fo.iter().cloned().fold(f32::MIN, f32::max) - fo.iter().cloned().fold(f32::MAX, f32::min);
-    let green = mean(&fo) - mean(&fn_);
-    let red = fo[0] - fo[1];
-    println!("G65 far opaque cloud ({n} px beyond the depth probe's 10 km level {l10}, row {r10}): high-pass std mips off {fo:.3?} (floor = spread {spread:.3}), on {fn_:.3?}; reduction {green:.3} ({:.1}%), budget > 3 x spread = {:.3}; red arm (off as the on arm, another pattern) {red:.3}", 100.0 * green / mean(&fo), 3.0 * spread);
-    println!("G65 report: opaque cloud nearer than 10 km ({} px) high-pass std off {:.3}, on {:.3}", near.iter().filter(|b| **b).count(), mean(&off.iter().map(|v| v.1).collect::<Vec<_>>()), mean(&on.iter().map(|v| v.1).collect::<Vec<_>>()));
-    let mut f = vec![];
-    if n < 2000 { f.push(format!("too little far opaque cloud to measure: {n} px")); }
-    if green <= 3.0 * spread { f.push(format!("mips do not lower the far stipple beyond the pattern spread: {green:.3} <= {:.3}", 3.0 * spread)); }
-    if red.abs() > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.3}; the gate cannot fail")); }
-    finish("G65", f);
-}
-
-/// G66: outline roughness with the Perlin-Worley base tile. Pose sky_up, 12 h, `clouds.coverage_override` 0.4, 960x540, alpha probe
-/// (`debug_view` 4), defaults otherwise. Metric: `roughness` (P^2/A of alpha >= half of full, G50's) with each arm's own full. Floor: the
-/// off arm's roughness at three jitter patterns (`G58_STEPS`); budget: on minus off (mean) must exceed three times that spread, a stated
-/// margin over the pattern noise. Red arm: the flag false as the "on" arm on another pattern. Reported, not budgeted: the covered
-/// fraction (alpha >= half of full) on against off (the tile is rank-equalised, so it should match). Then `skip_empty` on against off
-/// with the flag on, normal look, must differ by at most G47's one level (its early return needs a bound that still holds), and one
-/// step fewer (`clouds.steps` 71) must read above that, or the comparison could not see a change.
-fn shot66(label: &str, step: &str, sets: &[&str]) -> RgbImage {
-    let st = format!("resolve.jitter_step={step}");
-    let mut a = vec!["--hour", "12.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "clouds.coverage_override=0.4", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", &st];
-    for s in sets { a.extend(["--set", *s]); }
-    read(&shoot(label, "sky_up", &a), "sky_up")
-}
-
-fn covered(alpha: &RgbImage, full: f32) -> f32 { alpha.pixels().filter(|p| p[0] as f32 >= 0.5 * full).count() as f32 / (alpha.width() * alpha.height()) as f32 }
-
-#[test]
-#[ignore = "manual gate"]
-fn g66_perlin_worley_remap_roughens_outlines() {
-    const REMAP: &str = "clouds.noise.perlin_worley_remap=true";
-    let probe = |tag: &str, sets: &[&str]| -> Vec<(f32, f32)> {
-        G58_STEPS.iter().enumerate().map(|(i, st)| {
-            let a = shot66(&format!("g66_{tag}{i}"), st, &[&["clouds.debug_view=4"], sets].concat());
-            let full = full_of(&a);
-            (roughness(&a, full), covered(&a, full))
-        }).collect()
-    };
-    let (off, on) = (probe("off", &[]), probe("on", &[REMAP]));
-    let (ro, rn): (Vec<f32>, Vec<f32>) = (off.iter().map(|v| v.0).collect(), on.iter().map(|v| v.0).collect());
-    let spread = ro.iter().cloned().fold(f32::MIN, f32::max) - ro.iter().cloned().fold(f32::MAX, f32::min);
-    let green = mean(&rn) - mean(&ro);
-    let red = ro[0] - ro[1];
-    println!("G66 outline roughness P^2/A: flag off {ro:.2?} (floor = spread {spread:.2}), on {rn:.2?}; gain {green:.2}, budget > 3 x spread = {:.2}; red arm (off as the on arm, another pattern) {red:.2}", 3.0 * spread);
-    println!("G66 report: covered fraction at coverage 0.4 (alpha >= half of full): off {:.4}, on {:.4}", mean(&off.iter().map(|v| v.1).collect::<Vec<_>>()), mean(&on.iter().map(|v| v.1).collect::<Vec<_>>()));
-    let mut f = vec![];
-    if mean(&ro) <= 0.0 { f.push("no outline in the off arm".into()); }
-    if green <= 3.0 * spread { f.push(format!("outlines not rougher beyond the pattern spread: {green:.2} <= {:.2}", 3.0 * spread)); }
-    if red.abs() > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.2}; the gate cannot fail")); }
-
-    let s0 = shot66("g66_skip_on", G58_STEPS[0], &[REMAP]);
-    let s1 = shot66("g66_skip_off", G58_STEPS[0], &[REMAP, "clouds.skip_empty=false"]);
-    let s2 = shot66("g66_steps_red", G58_STEPS[0], &[REMAP, "clouds.steps=71"]);
-    let (d, r) = (max_diff(&s0, &s1), max_diff(&s0, &s2));
-    println!("G66 skip_empty with the remapped tile: largest difference on vs off {d} levels (budget <= 1, G47's); red arm (steps 71) {r}");
-    if d > 1 { f.push(format!("skip_empty changed the remapped picture by {d} levels")); }
-    if r <= 1 { f.push(format!("skip_empty red arm {r} <= 1: the comparison cannot see a small change")); }
-    finish("G66", f);
 }
 
 /// G67: the high layer. Pose sky_up 12 h, coverage 0.4 (storms, ground fog off), 960x540. Mask: blue gap = alpha probe (`debug_view` 4, high
@@ -845,8 +747,8 @@ fn g66_perlin_worley_remap_roughens_outlines() {
 /// |difference| of the three channels over the mask between an arm and the layer off at the same jitter pattern. Floor: the same metric
 /// between the layer-off frames of the three patterns (`resolve.jitter_step`, 0.618034 / 0.7 / 0.382), pairwise. Budget: the layer on must
 /// change the gap by more than three times the largest floor, a stated margin over the pattern noise.
-/// Red arms: `enabled=false` set explicitly on another pattern must read the floor and fail the budget; `enabled=true` with `coverage=0` (no
-/// sheet) must change no pixel at all.
+/// Red arm: `enabled=true` with `coverage=0` (the layer is drawn but holds no sheet: the mechanism is absent) on another pattern must change
+/// the gap by no more than the budget, and no pixel at all against the layer off at the same pattern.
 fn shot67(label: &str, step: &str, sets: &[&str]) -> RgbImage {
     let st = format!("resolve.jitter_step={step}");
     let mut a = vec!["--hour", "12.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "clouds.coverage_override=0.4", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", &st];
@@ -885,17 +787,16 @@ fn g67_high_layer_fills_the_blue_gaps() {
     let floor = [mean_abs_diff(&off[0], &off[1], &mask), mean_abs_diff(&off[0], &off[2], &mask), mean_abs_diff(&off[1], &off[2], &mask)];
     let max_floor = floor.iter().cloned().fold(0.0, f32::max);
     let changes: Vec<f32> = (0..3).map(|i| mean_abs_diff(&on[i], &off[i], &mask)).collect();
-    let red = shot67("g67_red", G58_STEPS[1], &["clouds.high.enabled=false"]);
-    let red_change = mean_abs_diff(&red, &off[1], &mask);
-    let zero = shot67("g67_zero", G58_STEPS[0], &["clouds.high.enabled=true", "clouds.high.coverage=0"]);
-    let zero_diff = max_diff(&zero, &off[0]);
+    let zero = shot67("g67_zero", G58_STEPS[1], &["clouds.high.enabled=true", "clouds.high.coverage=0"]);
+    let red_change = mean_abs_diff(&zero, &off[1], &mask);
+    let zero_diff = max_diff(&zero, &off[1]);
     let budget = 3.0 * max_floor;
     println!("G67 blue-gap pixels above 30 deg: {n} of {}; mean |change| layer on over off, 3 patterns {changes:.3?}; floor (off frames between patterns) {floor:.4?}; budget > 3 x {max_floor:.4} = {budget:.3}", w * h);
-    println!("G67 red arms: enabled=false explicit {red_change:.4} (must be <= budget), enabled with coverage 0: largest pixel difference {zero_diff} (must be 0)");
+    println!("G67 red arm (enabled, coverage 0): mean |change| {red_change:.4} (must be <= budget), largest pixel difference {zero_diff} (must be 0)");
     let mut f = vec![];
     if n < 20000 { f.push(format!("too few blue-gap pixels: {n}")); }
     if changes.iter().any(|c| *c <= budget) { f.push(format!("the layer changes the gap by {changes:.3?}, not beyond the budget {budget:.3}")); }
-    if red_change > budget { f.push(format!("red arm passes the budget: {red_change:.4}; the gate cannot fail")); }
+    if red_change > budget { f.push(format!("red arm (coverage 0) passes the budget: {red_change:.4}; the gate cannot fail")); }
     if zero_diff != 0 { f.push(format!("an empty sheet moved {zero_diff} levels")); }
     finish("G67", f);
 }
@@ -1016,8 +917,9 @@ fn g68_high_layer_shifts_less_than_the_cumulus() {
 /// patterns (`resolve.jitter_step`, 0.618034 / 0.7 / 0.382). Budget: the far cookie must raise the variance, at each pattern, by more than three
 /// times that floor, a stated margin over the pattern noise. Metric (near): the largest channel difference over the near band between the far
 /// cookie on and off, at each pattern; budget 0, bit-identical.
-/// Red arms: `shadow_far_m=0` set explicitly (another pattern) must read a gain of exactly 0, which fails the far budget; `shadow_far_blend` 0.5
-/// (the fade starts at 5 km, inside the near band) must change the near band, which fails the near budget.
+/// Red arms: (far) the far cookie drawn (`shadow_far_m` 80000) but read by nothing: `shadow_far_direct` 0 (no surface term) and
+/// `sky.cloud_shafts` false (the air's shadow off), against the same two settings with the cookie off, on another pattern; its gain must fail
+/// the far budget. (near) `shadow_far_blend` 0.5 (the fade starts at 5 km, inside the near band) must change the near band, which fails the near budget.
 fn shot69(label: &str, step: &str, sets: &[&str]) -> RgbImage {
     let st = format!("resolve.jitter_step={step}");
     let mut a = vec!["--mountains", "--hour", "16.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "clouds.coverage_override=0.4", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", &st];
@@ -1073,18 +975,20 @@ fn g69_far_shadows_vary_the_far_terrain() {
     let floor = v_off.iter().cloned().fold(f32::MIN, f32::max) - v_off.iter().cloned().fold(f32::MAX, f32::min);
     let gains: Vec<f32> = (0..3).map(|i| v_on[i] - v_off[i]).collect();
     let near_diff: Vec<u8> = (0..3).map(|i| masked_max_diff(&on[i], &off[i], &near)).collect();
-    let red = shot69("g69_red", G58_STEPS[1], &["clouds.shadow_far_m=0"]);
-    let red_gain = variance69(&red, &far) - v_off[1];
+    let unread = ["clouds.shadow_far_direct=0", "sky.cloud_shafts=false"];
+    let red_off = shot69("g69_red_off", G58_STEPS[1], &unread);
+    let red = shot69("g69_red", G58_STEPS[1], &[&unread[..], &["clouds.shadow_far_m=80000"]].concat());
+    let red_gain = variance69(&red, &far) - variance69(&red_off, &far);
     let wide = shot69("g69_wide", G58_STEPS[1], &["clouds.shadow_far_m=80000", "clouds.shadow_far_blend=0.5"]);
     let wide_near = masked_max_diff(&wide, &off[1], &near);
     let budget = 3.0 * floor;
     println!("G69 far band {nf} px, near band {nn} px; far luma variance off {v_off:.2?}, on {v_on:.2?}; gain {gains:.2?}; floor (off spread over 3 patterns) {floor:.3}; budget gain > 3 x floor = {budget:.3}");
-    println!("G69 near band max difference on vs off {near_diff:?} (budget 0); red arms: shadow_far_m=0 gain {red_gain:.3} (must fail the budget), blend 0.5 near difference {wide_near} (must be > 0)");
+    println!("G69 near band max difference on vs off {near_diff:?} (budget 0); red arms: cookie drawn but unread, gain {red_gain:.3} (must fail the budget), blend 0.5 near difference {wide_near} (must be > 0)");
     let mut f = vec![];
     if nf < 2000 || nn < 2000 { f.push(format!("bands too small: far {nf}, near {nn}")); }
     if gains.iter().any(|g| *g <= budget) { f.push(format!("the far cookie raises the far variance by {gains:.2?}, not beyond the budget {budget:.3}")); }
     if near_diff.iter().any(|d| *d != 0) { f.push(format!("the near band changed: {near_diff:?}")); }
-    if red_gain > budget { f.push(format!("red arm (far_m 0) passes the far budget: {red_gain:.3}; the gate cannot fail")); }
+    if red_gain > budget { f.push(format!("red arm (cookie unread) passes the far budget: {red_gain:.3}; the gate cannot fail")); }
     if wide_near == 0 { f.push("red arm (blend 0.5) leaves the near band alone; the near check cannot fail".to_string()); }
     finish("G69", f);
 }

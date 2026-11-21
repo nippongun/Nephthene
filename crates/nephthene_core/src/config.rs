@@ -562,7 +562,7 @@ impl Default for Poster {
 
 /// A thin high cloud layer (cirrus streaks or altocumulus cells) on a spherical shell above the cumulus, for parallax and depth
 /// (Hogfeldt 2016; Bauer 2019). One 2D tileable field built at startup (`high_layer::field`), lit like the cumulus (the same phase, the sun's
-/// colour through the transmittance LUT, plus the sky ambient) and added in the cloud march behind the cumulus: its light times the cumulus's
+/// colour through the transmittance LUT, plus the sky ambient) and drawn in the composite pass behind the cumulus: its light times the cumulus's
 /// remaining transmittance. It casts no shadow, on the ground or on the cumulus. Read every frame. Off by default (the pixels are unchanged);
 /// every value untuned.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -620,12 +620,9 @@ pub struct CloudNoise {
     /// the step length at that distance) covers, so fine detail averages out with distance instead of aliasing into a 1-3 px stipple.
     /// false = one level, every tap at level 0 (the look before). Read at startup.
     pub mips: bool,
-    /// The base tile's R is Perlin dilated by the Worley fbm, remap(perlin, worley - 1, 1, 0, 1) (billowed outlines), instead of Perlin + `worley_mix` x Worley.
-    /// Rank-equalised either way, so coverage keeps its meaning. false = the tile before (untuned). Read at startup.
-    pub perlin_worley_remap: bool,
 }
 impl Default for CloudNoise {
-    fn default() -> Self { CloudNoise { base_res: 128, base_freqs: [4, 8, 16], base_perlin_cells: 4, base_perlin_octaves: 4, detail_res: 32, detail_freqs: [2, 4, 8], worley_mix: 0.6, mips: false, perlin_worley_remap: false } }
+    fn default() -> Self { CloudNoise { base_res: 128, base_freqs: [4, 8, 16], base_perlin_cells: 4, base_perlin_octaves: 4, detail_res: 32, detail_freqs: [2, 4, 8], worley_mix: 0.6, mips: false } }
 }
 
 /// Temporal resolve of the cloud buffer (clouds_resolve.wesl) and the switches that make its test red arms.

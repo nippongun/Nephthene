@@ -1,6 +1,6 @@
 # Cloud shadows on far terrain (`clouds.shadow_far_m`)
 
-Node N10 of the cloud overhaul (docs/research/clouds_quality.md, docs/roadmap.md). Off by default (`shadow_far_m` 0): the pixels are those before it.
+Part of the cloud overhaul (docs/research/clouds_quality.md, docs/roadmap.md). Off by default (`shadow_far_m` 0): the pixels are those before it.
 
 ## How the cookie reaches surfaces today
 
@@ -49,6 +49,6 @@ so should set `shadow_far_direct` 0 to switch the fog pass's surface subtraction
 
 G69 (tests/look.rs), `--mountains`, pose `mtn_west`, 16 h, coverage 0.4. Far band (terrain 15-60 km away, from a march against the
 terrain): luma variance higher with the far cookie on than off by more than 3 x the spread over three `resolve.jitter_step` patterns;
-near band (< 8 km) bit-identical; red arms `shadow_far_m=0` (gain 0) and `shadow_far_blend=0.5` (the fade reaches the near band).
+near band (< 8 km) bit-identical; red arms: the far cookie drawn but unread (`shadow_far_direct=0`, `sky.cloud_shafts=false`; gain ~0) and `shadow_far_blend=0.5` (the fade reaches the near band).
 Cost gate owed (docs/handover.md): one band (1/8 of 512^2) per frame of the shadow shader, half the near cookie's work per frame at the same
 texel count (its cycle is 8 frames, the near one's 4); not measured (shared machine).

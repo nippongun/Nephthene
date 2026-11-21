@@ -315,8 +315,7 @@
         8
       ],
       "worley_mix": 0.6,
-      "mips": false,
-      "perlin_worley_remap": false
+      "mips": false
     }
   },
   "resolve": {

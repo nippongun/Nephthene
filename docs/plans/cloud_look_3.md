@@ -1,17 +1,17 @@
 # Cloud look sheet 3: preset E (depth look, untuned)
 
 Branch `clouds/overhaul`. No code changed: E is preset D plus this wave's knobs, as `--set` lists. **A candidate, untuned; no default changes.** The owner picks or edits.
-`light_detail_samples` is not on this branch (grep finds it only in `docs/research/clouds_quality.md`, as a planned knob), so E does not carry it.
+`light_detail_samples` is not on this branch (grep finds it only in `docs/research/clouds_quality.md`, as a planned knob), so E does not carry it. `noise.perlin_worley_remap` was removed after E's sheet was shot (docs/decisions.md): the sheet's numbers were measured with it on, and the list above no longer carries it.
 
 ## Preset E (exact `--set` list; storms, ground fog and rays off in every shot, as in sheet 2b)
 
 `--set storms.enabled=false --set ground_fog.enabled=false --set rays.enabled=false` plus, for **E mode 0**:
 
-`--set clouds.light_gain=8 --set clouds.ambient_scale=0.3 --set clouds.look.ambient_occlusion=0.15 --set clouds.shoulder=4 --set clouds.shoulder_limit=8 --set clouds.look.ms_fill=0.5 --set clouds.look.ms_k=0.6 --set clouds.look.edge_gain=1.5 --set clouds.look.density_top=1.2 --set clouds.look.base_erode=0.35 --set clouds.look.ambient_cover=0.15 --set clouds.look.phase_g_fwd=0.9 --set clouds.look.phase_back_mix=0.2 --set clouds.steps=144 --set clouds.light_far_taps=8 --set clouds.light_mean_erode=true --set clouds.look.ambient_density_cap=0.25 --set clouds.opaque_alpha=0.99 --set clouds.look.air_scale=0.1 --set clouds.noise.mips=true --set clouds.noise.perlin_worley_remap=true --set clouds.shadow_far_m=80000 --set clouds.formation.type_var=0.4 --set clouds.far_lod.enabled=true --set clouds.high.enabled=true --set clouds.high.mode=0 --set clouds.high.coverage=0.5 --set clouds.high.optical_depth=0.8`
+`--set clouds.light_gain=8 --set clouds.ambient_scale=0.3 --set clouds.look.ambient_occlusion=0.15 --set clouds.shoulder=4 --set clouds.shoulder_limit=8 --set clouds.look.ms_fill=0.5 --set clouds.look.ms_k=0.6 --set clouds.look.edge_gain=1.5 --set clouds.look.density_top=1.2 --set clouds.look.base_erode=0.35 --set clouds.look.ambient_cover=0.15 --set clouds.look.phase_g_fwd=0.9 --set clouds.look.phase_back_mix=0.2 --set clouds.steps=144 --set clouds.light_far_taps=8 --set clouds.light_mean_erode=true --set clouds.look.ambient_density_cap=0.25 --set clouds.opaque_alpha=0.99 --set clouds.look.air_scale=0.1 --set clouds.noise.mips=true --set clouds.shadow_far_m=80000 --set clouds.formation.type_var=0.4 --set clouds.far_lod.enabled=true --set clouds.high.enabled=true --set clouds.high.mode=0 --set clouds.high.coverage=0.5 --set clouds.high.optical_depth=0.8`
 
 **E mode 1** is the same with `--set clouds.high.mode=1` in place of `clouds.high.mode=0`. The two differ only in the high layer.
 
-E against D (D's 20 sets stay as in `cloud_look_2.md`): `air_scale` 0.1, `noise.mips`, `noise.perlin_worley_remap`, `shadow_far_m` 80000, `formation.type_var` 0.4, `far_lod.enabled`,
+E against D (D's 20 sets stay as in `cloud_look_2.md`): `air_scale` 0.1, `noise.mips`, `shadow_far_m` 80000, `formation.type_var` 0.4, `far_lod.enabled`,
 `high.enabled` with `coverage` 0.5 and `optical_depth` 0.8 (the defaults 0.3 / 0.3 gave only faint streaks; 0.6 / 1.5 covered the blue). Picked by eye:
 - `air_scale`, by the darkest 5 % of opaque cloud at sky_up 12 h 0.7 (RGB, blue minus red): 0 gives 15, 14, 12 (-3.2, slightly warm); **0.1** gives 19, 19, 21 (+2.1); 0.15 gives 21, 21, 25 (+4.3); 0.25 gives 23, 25, 32 (+9.0); 0.5 gives 30, 34, 49 (+18.6). 0.1 is the value that reads neutral grey and near-black.
 - `type_var` 0.4 adds small low clouds toward the horizon (frame hp std 2.7 without it, 3.9 with, sky_east 0.4); `far_lod` on lowers it (6.1 without it).
