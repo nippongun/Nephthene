@@ -335,6 +335,10 @@ pub struct Clouds {
     /// tap already under the coverage threshold), and a lit sample reuses its own un-eroded density instead of looking it up again.
     /// Same pixels, fewer texture taps. Test switch (red arm of the cost gate): false takes every tap, as before.
     pub skip_empty: bool,
+    /// The light march (sun and moon toward a lit sample) erodes the base density by the detail's mean, as the shadow pass does, instead
+    /// of reading it un-eroded. Off by default (untuned; the look is unchanged): an eroded edge then sits on a body the light march sees
+    /// as dense, so the sun is used up before it reaches the edge and there is no bright rim toward the sun. On: no extra texture taps.
+    pub light_mean_erode: bool,
     /// Coverage is the vertical cloud fraction: a column holds cloud only where the base shape at one reference level (the middle of
     /// the type's full-density band) passes the coverage threshold, and nowhere denser than there. Off by default (the look is
     /// unchanged; on, clouds are pillar-sided while the camera turns, docs/bugs.md); false (red arm of the coverage gate) thresholds every voxel of the 3D base shape on its own, so a column through the layer crosses several unrelated noise cells
@@ -363,7 +367,7 @@ impl Default for Clouds {
             light_first_m: 25.0, light_far_m: 1500.0, max_distance_m: 90000.0, wind_scale: 1.0, light_gain: 2.0, shoulder: 1.0, shoulder_limit: 1.7,
             render_scale: 0.5, temporal_alpha: 0.1, shadow_res: 512, shadow_half_m: 10000.0, shadow_samples: 10, shadow_every: 4, shadow_strength: 1.0,
             shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
-            enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, skip_empty: true, column_cover: false,
+            enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, skip_empty: true, light_mean_erode: false, column_cover: false,
             look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), formation: Formation::default(), poster: Poster::default(), layer_cycle: LayerCycle::default(), noise: CloudNoise::default(),
         }
     }

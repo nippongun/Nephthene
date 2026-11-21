@@ -111,6 +111,8 @@ pub struct CloudGpu {
     pub poster_lit_blur: f32,
     /// map.cover_cycle: what the map's coverage is multiplied by now (`Weather.cover_scale`; 1 = the map as it is). See clouds_common.wesl `density_at`.
     pub cov_scale: f32,
+    /// clouds.light_mean_erode (1 = the light march erodes by the detail's mean; 0 = today). See clouds_march.wesl `body_light`.
+    pub light_mean_erode: u32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.

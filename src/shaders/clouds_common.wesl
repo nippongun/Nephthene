@@ -153,6 +153,8 @@ struct Clouds {
     poster_lit_blur: f32,
     // map.cover_cycle: the map's coverage is multiplied by this (cloud cover through the day and the year; 1 = the map as it is).
     cov_scale: f32,
+    // clouds.light_mean_erode: 1 = the light march erodes the base density by the detail's mean (as the shadow pass does), so the sun reaches an eroded edge; 0 = un-eroded base.
+    light_mean_erode: u32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).

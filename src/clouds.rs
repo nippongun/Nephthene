@@ -71,7 +71,7 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
         s_core_flare: cfg.storms.core_flare, s_anvil_wide: cfg.storms.anvil_wide, s_anvil_p: cfg.storms.anvil_p, s_shelf_ceil: cfg.storms.shelf_ceil,
         s_curtain_full: cfg.storms.fx.curtain_full, s_couple: cfg.storms.couple as u32 as f32,
         air_guard: c.air_guard as u32,
-        storm_step_opacity: c.storm_step_opacity as u32, depth_nearest: c.depth_nearest as u32, skip_empty: c.skip_empty as u32, column_cover: c.column_cover as u32,
+        storm_step_opacity: c.storm_step_opacity as u32, depth_nearest: c.depth_nearest as u32, skip_empty: c.skip_empty as u32, column_cover: c.column_cover as u32, light_mean_erode: c.light_mean_erode as u32,
         over_terrain: c.over_terrain as u32, g_min: Vec2::new(grid.min_x, grid.max_z), g_cell: grid.cell_m, g_w: grid.w, g_h: grid.h,
         ..default()
     };
@@ -154,6 +154,7 @@ pub(crate) fn drive(
     m.gpu.wind = -*drift;
     // The map's coverage under the cover cycle (map.cover_cycle), the same value `here` was read with this frame.
     m.gpu.cov_scale = wx.cover_scale;
+    m.gpu.light_mean_erode = wx.cfg.clouds.light_mean_erode as u32;
     // The layer's base and top now (clouds.layer_cycle; clouds.bottom_m, clouds.top_m when it is off).
     (m.gpu.bottom, m.gpu.top) = (wx.cloud_layer[0], wx.cloud_layer[1]);
     // The clouds read the advected map (map.static_gpu, the test red arm, keeps the unshifted one).

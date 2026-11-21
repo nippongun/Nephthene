@@ -212,6 +212,7 @@
     "depth_nearest": true,
     "storm_step_opacity": true,
     "skip_empty": true,
+    "light_mean_erode": false,
     "column_cover": false,
     "look": {
       "cov_boost": 1.5,

@@ -5,9 +5,12 @@
 //! G49: `clouds.look.edge_gain` crisps the outline: fewer pixels sit in the soft ramp between 10% and 90% of the cloud's full level.
 //! G50: `clouds.look.base_erode` carves billows, so the outline is rougher at the same area; `clouds.skip_empty` still changes no
 //! pixel under that erosion (G47's check with the erosion on).
+//! G53: `clouds.light_mean_erode` lets the sun reach an eroded cloud edge: edges near the sun are clearly brighter than edges away from it.
 mod common;
 use common::*;
 use image::RgbImage;
+use nephthene::core as w;
+use bevy::math::Vec3;
 
 /// Hour 16, coverage 0.5, no storms or ground fog, plus `sets`.
 fn shot(label: &str, pose: &str, sets: &[&str]) -> RgbImage {
@@ -132,4 +135,63 @@ fn g50_base_erode_roughens_outlines_and_skip_empty_holds() {
     if d > G50_LEVELS { f.push(format!("skip_empty changed the eroded picture by {d} levels")); }
     if r <= G50_LEVELS { f.push(format!("red arm {r} <= {G50_LEVELS}: the comparison cannot see a small change")); }
     finish("G50", f);
+}
+
+/// Edge direct light 6-10 deg from the sun over 20-30 deg from it, at least 1.5 with `light_mean_erode`. Reason (docs/research/clouds_quality.md
+/// section 5 item 4): a rim only reads as one when it is clearly brighter than a plain edge; 1.5x is the least that does.
+const G53_RIM: f32 = 1.5;
+
+/// Median of `v` (0 when empty).
+fn median(mut v: Vec<f32>) -> f32 {
+    v.sort_by(|a, b| a.total_cmp(b));
+    v.get(v.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// Pose `sky_west` (examples/poses.json) at hour 16, `--size 960x540`, as the shots take it: the camera ray through pixel (x, y) and the sun's direction.
+fn west_ray(x: f32, y: f32, (iw, ih): (f32, f32)) -> Vec3 {
+    let (pos, look) = (Vec3::new(150.0, 1.7, 1.8), Vec3::new(-2000.0, 150.0, 500.0));
+    let fwd = (look - pos).normalize();
+    let right = fwd.cross(Vec3::Y).normalize();
+    let up = right.cross(fwd);
+    let t = (75f32.to_radians() / 2.0).tan();
+    (fwd + right * ((2.0 * x / iw - 1.0) * t * iw / ih) + up * ((1.0 - 2.0 * y / ih) * t)).normalize()
+}
+
+/// Pose sky_west, 16 h, coverage 0.5, rays/storms/ground_fog off. Alpha probe (`debug_view` 4, as a share of `full_of`) picks the edge
+/// (0.2-0.8) and opaque bodies (> 0.95) from the red arm's frame (the knob changes light only, not alpha); the direct-light probe
+/// (`debug_view` 2) luma is taken at those pixels, medians by angle from the sun: edge near (6-10 deg) over edge far (20-30 deg).
+/// Red arm: `light_mean_erode=false` (today's look, measured 0.8) must fail the budget. Noise floor: the red arm shot twice. Also prints
+/// how much opaque bodies change (median direct light with the knob over without).
+#[test]
+#[ignore = "manual gate"]
+fn g53_light_mean_erode_gives_a_silver_lining() {
+    let pose = "sky_west";
+    let base = ["clouds.debug_view=2", "rays.enabled=false"];
+    let alpha = shot("g53_alpha", pose, &["clouds.debug_view=4", "rays.enabled=false"]);
+    let full = full_of(&alpha);
+    let (iw, ih) = (alpha.width() as f32, alpha.height() as f32);
+    let sun = { let (el, az) = w::sun(&w::Clock::default(), 16.0); w::dir(el, az) };
+    let (mut near, mut far, mut body) = (vec![], vec![], vec![]);
+    for (x, y, a) in alpha.enumerate_pixels() {
+        let a = a[0] as f32 / full;
+        let ang = west_ray(x as f32 + 0.5, y as f32 + 0.5, (iw, ih)).dot(sun).clamp(-1.0, 1.0).acos().to_degrees();
+        if a > 0.95 { body.push((x, y)); }
+        else if (0.2..=0.8).contains(&a) {
+            if (6.0..=10.0).contains(&ang) { near.push((x, y)); } else if (20.0..=30.0).contains(&ang) { far.push((x, y)); }
+        }
+    }
+    println!("G53 pixels: edge near sun {}, edge far {}, opaque {}", near.len(), far.len(), body.len());
+    assert!(near.len() > 100 && far.len() > 100 && body.len() > 100, "pose classes too small");
+    let at = |im: &RgbImage, px: &[(u32, u32)]| median(px.iter().map(|&(x, y)| luma(im.get_pixel(x, y))).collect());
+    let ratio = |im: &RgbImage| at(im, &near) / at(im, &far).max(1e-6);
+    let on = shot("g53_on", pose, &[base[0], base[1], "clouds.light_mean_erode=true"]);
+    let red = shot("g53_red", pose, &[base[0], base[1], "clouds.light_mean_erode=false"]);
+    let red2 = shot("g53_red2", pose, &[base[0], base[1], "clouds.light_mean_erode=false"]);
+    let (r_on, r_red, r_red2) = (ratio(&on), ratio(&red), ratio(&red2));
+    println!("G53 edge direct light near/far sun: light_mean_erode {r_on:.2}, red arm (false) {r_red:.2}, red arm repeated {r_red2:.2} (noise floor {:.3}), budget >= {G53_RIM}", (r_red - r_red2).abs());
+    println!("G53 opaque bodies (alpha > 0.95) median direct light: on {:.2}, off {:.2}, ratio {:.3}", at(&on, &body), at(&red, &body), at(&on, &body) / at(&red, &body).max(1e-6));
+    let mut f = vec![];
+    if r_on < G53_RIM { f.push(format!("no silver lining: {r_on:.2} < {G53_RIM}")); }
+    if r_red >= G53_RIM { f.push(format!("red arm {r_red:.2} >= {G53_RIM}: the gate cannot fail")); }
+    finish("G53", f);
 }

@@ -75,10 +75,10 @@ fn ground_y(xz: vec2<f32>) -> f32 {
 
 fn map_at(xz: vec2<f32>) -> vec4<f32> { return map_sample(u, map_tex, map_sampler, oro_tex, oro_sampler, xz); }
 // (density, density before the detail erosion, cloud type) of the shell.
-fn density2_shell(xz: vec2<f32>, alt: f32, h: f32, detail: bool) -> vec3<f32> {
-    return density2_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, detail, false);
+fn density2_shell(xz: vec2<f32>, alt: f32, h: f32, detail: bool, mean_erode: bool) -> vec3<f32> {
+    return density2_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, detail, mean_erode);
 }
-fn density_shell(xz: vec2<f32>, alt: f32, h: f32, detail: bool) -> f32 { return density2_shell(xz, alt, h, detail).x; }
+fn density_shell(xz: vec2<f32>, alt: f32, h: f32, detail: bool, mean_erode: bool) -> f32 { return density2_shell(xz, alt, h, detail, mean_erode).x; }
 // ---- Storm cells read from the `storms` uniform (the same few functions live in clouds_shadow.wesl; WGSL cannot pass a uniform
 // pointer, and passing the 1 KB struct by value hung the GPU). ----
 fn cell(i: u32) -> StormCell { return storm_unpack(storms.cells[4u * i], storms.cells[4u * i + 1u], storms.cells[4u * i + 2u], storms.cells[4u * i + 3u]); }
@@ -150,10 +150,10 @@ fn storm_at(xz: vec2<f32>, alt: f32, detail: bool) -> vec3<f32> {
 }
 
 // Shell plus storm cells (the light march sees both). With no storms this is exactly the shell, as before.
-fn density(xz: vec2<f32>, alt: f32, h: f32, detail: bool) -> f32 {
-    if storms.n == 0u { return density_shell(xz, alt, h, detail); }
+fn density(xz: vec2<f32>, alt: f32, h: f32, detail: bool, mean_erode: bool) -> f32 {
+    if storms.n == 0u { return density_shell(xz, alt, h, detail, mean_erode); }
     var d = 0.0;
-    if h >= 0.0 && h <= 1.0 { d = density_shell(xz, alt, h, detail); }
+    if h >= 0.0 && h <= 1.0 { d = density_shell(xz, alt, h, detail, mean_erode); }
     return max(d, storm_at(xz, alt, detail).x);
 }
 
@@ -209,7 +209,7 @@ fn body_light(p: vec3<f32>, r: f32, xz: vec2<f32>, alt: f32, l: vec3<f32>, color
         let len = select(u.light_first * f32(1u << j), u.light_far, j == 5u);
         let q = l * (start + len * (0.25 + 0.5 * jit));
         let a = alt + q.y;
-        od += density(xz + q.xz, a, (a - (rb - atmosphere.inner_radius)) / (rt - rb), false) * len;
+        od += density(xz + q.xz, a, (a - (rb - atmosphere.inner_radius)) / (rt - rb), false, u.light_mean_erode != 0u) * len;
         start += len;
     }
     od *= u.extinction;
@@ -373,11 +373,11 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
             if in_far && !far_mode { far_mode = true; dt = dt_far; cheap = false; t = tn + dt_far * jit; continue; }
             if cheap && !in_st {
                 // Density without detail: if any, back up one full step and march properly from there.
-                if inside && density_shell(xz, alt, h, false) > 0.0 { cheap = false; empty = 0u; t = max(t - dt, t0); } else { t += dt; } // a 2*dt coarse stride skipped thin layers by altitude, which showed as horizontal bands
+                if inside && density_shell(xz, alt, h, false, false) > 0.0 { cheap = false; empty = 0u; t = max(t - dt, t0); } else { t += dt; } // a 2*dt coarse stride skipped thin layers by altitude, which showed as horizontal bands
                 continue;
             }
             var d2 = vec3(0.0);
-            if in_sh && inside { d2 = density2_shell(xz, alt, h, use_detail && (!in_far || u.far_detail > 0.5)); }
+            if in_sh && inside { d2 = density2_shell(xz, alt, h, use_detail && (!in_far || u.far_detail > 0.5), false); }
             var dens = d2.x;
             var sv = vec3(0.0);
             if in_st { sv = storm_at(xz, alt, use_detail && t < u.s_detail_m); }
@@ -409,7 +409,7 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
                 } else {
                     // The sample's own density before the detail erosion: d2.y, or the same lookup again (skip_empty off, the red arm).
                     var base = saturate(d2.y);
-                    if u.skip_empty == 0u { base = saturate(density_shell(xz, alt, h, false)); }
+                    if u.skip_empty == 0u { base = saturate(density_shell(xz, alt, h, false, false)); }
                     sd = body_light(p, r, xz, alt, u.sun_dir, u.sun_color, cs, rb, rt, jl, h, base)
                         + body_light(p, r, xz, alt, u.moon_dir, u.moon_color, cm, rb, rt, jl, h, base);
                     // Sky light: one hemisphere, isotropic; ground bounce below, the real sky above (rising with height).
