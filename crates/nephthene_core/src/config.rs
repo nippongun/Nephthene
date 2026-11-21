@@ -591,11 +591,14 @@ pub struct Resolve {
     pub light_jitter_offset: [f32; 2],
     /// RED ARM switches (tests only): no reprojection (history sampled where the pixel is); the light march shares the eye march's jitter.
     pub no_reproject: bool, pub light_jitter_shared: bool,
+    /// The march jitter comes from a tileable 64x64 blue-noise tile (void-and-cluster) instead of a white hash: grain gets finer and less
+    /// visible at the same samples. false = today (white hash; RED ARM).
+    pub blue_noise: bool,
 }
 impl Default for Resolve {
     fn default() -> Self {
         Resolve { reject_gain: 4.0, still_px: 0.5, fresh: 1.0, conf_max: 255.0, upsample_mean_frames: 3.0, motion_half_px: 0.0, wide_upsample: true, still_free: true, cut_deg: 20.0, cut_m: 200.0, jitter_step: 0.618034,
-                  light_jitter_offset: [2053.0, 911.0], no_reproject: false, light_jitter_shared: false }
+                  light_jitter_offset: [2053.0, 911.0], no_reproject: false, light_jitter_shared: false, blue_noise: false }
     }
 }
 

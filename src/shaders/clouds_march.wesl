@@ -45,6 +45,8 @@ fn flash_light(q: vec3<f32>) -> vec3<f32> {
 @group(1) @binding(9) var oro_sampler: sampler;
 // Terrain heights (rain::HeightGrid, R32Float, unfilterable; grid in u.g_*): the march ends where the ray enters the ground.
 @group(1) @binding(10) var ground_tex: texture_2d<f32>;
+// Tileable 64x64 blue-noise ranks (R8Unorm, nephthene_core::blue_noise); read as the march jitter when u.blue_noise = 1.
+@group(1) @binding(11) var blue_tex: texture_2d<f32>;
 
 // ponytail: the literals left in this file (phase g, gradients, Nubis in-scatter constants, octave a/b/c, n*2+8 iteration cap, 5 up-taps at 30 deg) are look-shaping math, untuned; lift into clouds.look as they become knobs.
 
@@ -235,7 +237,13 @@ fn body_light(p: vec3<f32>, r: f32, xz: vec2<f32>, alt: f32, l: vec3<f32>, color
     return color * ta * s * pr;
 }
 
-fn ign_f(p: vec2<f32>) -> f32 { return ign(p, u.frame / u32(u.march_div * u.march_div), u.jitter_step); }
+// Blue noise steps by the golden ratio per visit, as the white hash does (see `ign`), so the running mean of the jitter still stratifies.
+fn ign_f(p: vec2<f32>) -> f32 {
+    let visit = u.frame / u32(u.march_div * u.march_div);
+    if u.blue_noise == 0u { return ign(p, visit, u.jitter_step); }
+    let b = textureLoad(blue_tex, vec2<i32>(vec2<u32>(p) & vec2<u32>(63u)), 0).r;
+    return fract(b + u.jitter_step * f32(visit & 255u));
+}
 
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));

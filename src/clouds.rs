@@ -99,6 +99,8 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
         detail: images.add(noise_3d(n.detail_res, &n.detail_freqs, None, n.worley_mix)),
         map: images.add(Image::new(Extent3d { width: map.width, height: map.height, depth_or_array_layers: 1 }, TextureDimension::D2,
             map.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)),
+        blue: images.add(Image::new(Extent3d { width: nephthene_core::blue_noise::N as u32, height: nephthene_core::blue_noise::N as u32, depth_or_array_layers: 1 }, TextureDimension::D2,
+            nephthene_core::blue_noise::tile_u8(1), TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD)),
         oro: images.add(Image::new(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0, 0, 0, 255], TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)),
     });
     println!("CLOUDS map {}x{} coverage {}", map.width, map.height, c.coverage_override.map_or("map".to_string(), |v| format!("override {v:.2}")));
@@ -156,6 +158,7 @@ pub(crate) fn drive(
     m.gpu.cov_scale = wx.cover_scale;
     m.gpu.light_mean_erode = wx.cfg.clouds.light_mean_erode as u32;
     m.gpu.ambient_cover = wx.cfg.clouds.look.ambient_cover;
+    m.gpu.blue_noise = wx.cfg.resolve.blue_noise as u32;
     // The layer's base and top now (clouds.layer_cycle; clouds.bottom_m, clouds.top_m when it is off).
     (m.gpu.bottom, m.gpu.top) = (wx.cloud_layer[0], wx.cloud_layer[1]);
     // The clouds read the advected map (map.static_gpu, the test red arm, keeps the unshifted one).

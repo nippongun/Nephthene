@@ -10,6 +10,7 @@
 //! G55: `clouds.look.density_top` hardens the edge: the soft-edge share of the alpha probe falls.
 //! G56: `clouds.look.base_rise` / `top_fade` shape the profile: a wide rise makes the base translucent, a late fade keeps the top opaque.
 //! G57: `clouds.look.phase_g_fwd` / `phase_g_back` / `phase_back_mix` steer light: edge brightness near the sun over far from it.
+//! G58: `resolve.blue_noise` jitters the march with a blue-noise tile: the high-contrast preset's grain inside opaque cloud has less 7x7 high-pass energy.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -370,4 +371,57 @@ fn g56_base_rise_and_top_fade_shape_the_profile() {
     let small = (red - base).min(top - red);
     if floor >= 0.1 * small { f.push(format!("noise floor {floor:.4} not under a tenth of the smaller change {small:.4}")); }
     finish("G56", f);
+}
+
+/// G58: `resolve.blue_noise` takes the march jitter from a blue-noise tile, so the grain that the contrast work makes visible is finer.
+/// The high-contrast preset is the one of docs/research/clouds_quality.md finding 3 (grain appears once contrast rises).
+const G58_PRESET: [&str; 5] = ["clouds.light_gain=8", "clouds.ambient_scale=0.6", "clouds.look.ambient_occlusion=0.15", "clouds.shoulder=4", "clouds.shoulder_limit=8"];
+
+/// Frames 16, 24 and 32 after a cut (`--turn 120,1`: the history resets, so each pixel's jitter is drawn once per 16 frames and the
+/// picture is the grain itself), pose sky_east, 16 h, `sets` on top of the preset. Returns those three frames.
+fn shot58(label: &str, sets: &[&str]) -> Vec<RgbImage> {
+    let mut a = vec!["--hour", "16.0", "--size", "960x540", "--timeout", "900", "--settle", "60", "--turn", "120,1", "--at", "16,24,32",
+        "--set", "clouds.coverage_override=0.5", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false"];
+    for s in G58_PRESET.iter().chain(sets) { a.extend(["--set", *s]); }
+    seq(label, "sky_east", 4, &a).split_off(1)
+}
+
+/// Mean squared luma minus its 7x7 box mean over `mask` pixels: the energy at 1-3 px scale, where the grain lives.
+fn high_pass(im: &RgbImage, mask: &[bool]) -> f32 {
+    let (w, h) = (im.width() as i32, im.height() as i32);
+    let l: Vec<f32> = im.pixels().map(luma).collect();
+    let at = |x: i32, y: i32| l[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    let (mut sum, mut n) = (0.0f64, 0usize);
+    for y in 0..h { for x in 0..w {
+        if !mask[(y * w + x) as usize] { continue; }
+        let m = (-3..=3).map(|j| (-3..=3).map(|i| at(x + i, y + j)).sum::<f32>()).sum::<f32>() / 49.0;
+        sum += ((at(x, y) - m) as f64).powi(2);
+        n += 1;
+    } }
+    (sum / n.max(1) as f64) as f32
+}
+
+/// Pose sky_east, 16 h, preset, frames 16-32 after a cut. Opaque cloud = alpha probe above 0.95 of `full_of` in a 7x7 neighbourhood (so
+/// the silhouette's own edge is not counted), from the white arm's probe of the same frame. Budget: the 7x7 high-pass energy of the
+/// mean over the three frames with `blue_noise` on is lower than with it off by more than the noise floor (the off arm shot twice: the
+/// difference of its two scores), and the noise floor is under that change.
+/// Red arm: `blue_noise=false` (today) is the off arm itself.
+#[test]
+#[ignore = "manual gate"]
+fn g58_blue_noise_makes_the_grain_finer() {
+    let alpha = shot58("g58_alpha", &["clouds.debug_view=4"]);
+    let masks: Vec<Vec<bool>> = alpha.iter().map(|a| {
+        let (w, h, full) = (a.width() as i32, a.height() as i32, full_of(a));
+        let on = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && a.get_pixel(x as u32, y as u32)[0] as f32 / full > 0.95;
+        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| (-3..=3).all(|j| (-3..=3).all(|i| on(x + i, y + j)))).collect()
+    }).collect();
+    let score = |ims: &[RgbImage]| mean(&ims.iter().zip(&masks).map(|(im, m)| high_pass(im, m)).collect::<Vec<_>>());
+    let (off, off2, on) = (score(&shot58("g58_off", &[])), score(&shot58("g58_off2", &[])), score(&shot58("g58_on", &["resolve.blue_noise=true"])));
+    let floor = (off - off2).abs();
+    println!("G58 opaque cloud 7x7 high-pass energy: blue_noise {on:.3}, red arm (false) {off:.3}, red arm repeated {off2:.3} (noise floor {floor:.4}), budget: on < off - floor; masked px {}", masks.iter().map(|m| m.iter().filter(|b| **b).count()).sum::<usize>());
+    let mut f = vec![];
+    if masks.iter().map(|m| m.iter().filter(|b| **b).count()).sum::<usize>() < 1000 { f.push("no opaque cloud to measure".into()); }
+    if on >= off - floor { f.push(format!("grain not finer: {on:.3} >= {:.3}", off - floor)); }
+    if floor >= off - on { f.push(format!("noise floor {floor:.4} not under the change {:.3}: the gate cannot tell", off - on)); }
+    finish("G58", f);
 }
