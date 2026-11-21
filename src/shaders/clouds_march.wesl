@@ -423,17 +423,23 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
                     // Sky light: one hemisphere, isotropic; ground bounce below, the real sky above (rising with height).
                     // Sky light under thick cloud (clouds.look.ambient_cover): diffuse transmission through a non-absorbing slab, two-stream,
                     // is 1 / (1 + 0.75 (1 - g) od) (Meador & Weaver 1980; Bohren 1987), so ambient_cover stands for 0.75 (1 - g). od_up is the
-                    // optical depth from the sample up to its column's profile top, as dense as the un-eroded sample. Only the sky part: the ground bounce stays.
-                    let od_up = u.extinction * base * max(profile_top(d2.z) - saturate(h), 0.0) * (rt - rb);
+                    // optical depth from the sample up to its column's profile top, as dense as the un-eroded sample. The ground bounce is
+                    // the ground's light after the whole column (the ground lies in the cloud's shadow): od_col, the same transmission.
+                    // The sky/ground weight then runs over the cloud's own profile, not the whole layer (a thin type tops out at a fraction of it).
+                    let ptop = profile_top(d2.z);
+                    let od_up = u.extinction * base * max(ptop - saturate(h), 0.0) * (rt - rb);
+                    let od_col = u.extinction * base * ptop * (rt - rb);
                     let l_sky = l_top / (1.0 + u.ambient_cover * od_up);
-                    sa = 0.5 * mix(l_gnd, l_sky, saturate(h)) * u.ambient_scale;
+                    let l_gb = l_gnd / (1.0 + u.ambient_cover * od_col);
+                    let hw = select(saturate(h), saturate(h / max(ptop, 1e-4)), u.ambient_cover > 0.0); // ponytail: floor against a zero profile top; any value under the smallest real top works
+                    sa = 0.5 * mix(l_gb, l_sky, hw) * u.ambient_scale;
                     if u.amb_occ > 0.0 {
                         // Ambient occlusion (clouds.look.ambient_occlusion): the sky's light crosses the cloud above the sample, the
                         // ground's the cloud below it, each taken as dense as the sample itself (Hillaire 2016), up to the type's
                         // profile top and down to the layer's base.
                         let k = u.amb_occ * sigma * (rt - rb);
-                        let hs = saturate(h);
-                        sa = 0.5 * (l_gnd * (1.0 - hs) * exp(-k * hs) + l_sky * hs * exp(-k * max(profile_top(d2.z) - hs, 0.0))) * u.ambient_scale;
+                        let hs = hw;
+                        sa = 0.5 * (l_gb * (1.0 - hs) * exp(-k * hs) + l_sky * hs * exp(-k * max(profile_top(d2.z) - hs, 0.0))) * u.ambient_scale;
                     }
                     if storms.n > 0u {
                         // Field cloud under or near a storm sits in its shadow: the same chord and column as the storm's own samples.

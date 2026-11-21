@@ -429,7 +429,8 @@ pub struct CloudLook {
     /// Dual Henyey-Greenstein phase function, share of the back lobe. The rain-shaft pass uses it too. Untuned; the default keeps the look before.
     pub phase_back_mix: f32,
     /// The sky's ambient light under thick cloud is divided by 1 + ambient_cover x the optical depth from the sample up to the top of its
-    /// column's profile (extinction x un-eroded density x metres); the ground bounce stays. Diffuse transmission through a non-absorbing slab
+    /// column's profile (extinction x un-eroded density x metres); the ground bounce is divided by the same factor over the whole column
+    /// (the ground lies in the cloud's shadow), and the sky/ground weight runs over the cloud's own profile. Diffuse transmission through a non-absorbing slab
     /// is 1 / (1 + 0.75 (1 - g) od) in the two-stream approximation (Meador & Weaver 1980; Bohren 1987), so this stands for 0.75 (1 - g)
     /// (0.11 for g = 0.85). Bases go dark and grey. 0 = off. Untuned; the default keeps the look before.
     pub ambient_cover: f32,
