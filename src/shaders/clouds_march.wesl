@@ -291,7 +291,7 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     var tr = 1.0;
     var lum = vec3(0.0);
     var lum_f = vec3(0.0);
-    // Debug split of `lum` into direct sun/moon light and sky ambient (only read when u.debug is set).
+    // Split of `lum` into direct sun/moon light and sky ambient (only read when u.debug or u.poster is set).
     var lum_d = vec3(0.0);
     var lum_a = vec3(0.0);
     // Transmittance-weighted front depth of the cloud (Frostbite 2016 eq. 21): sum(T*t) / sum(T) over in-cloud samples.
@@ -446,7 +446,7 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
                 // Energy-conserving integration over the step (Hillaire 2016).
                 let e = tr * (s - s * ts);
                 lum += e;
-                if u.debug != 0u {
+                if u.debug != 0u || u.poster != 0u {
                     lum_d += tr * (sd * u.light_gain - sd * u.light_gain * ts);
                     lum_a += tr * (sa - sa * ts);
                 }
@@ -487,6 +487,13 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
         else if u.debug == 4u { v = alpha; }
         else { v = tc / u.max_distance; }
         return MarchOut(vec4(vec3(v), 1.0), tc, vec4(0.0));
+    }
+    if u.poster != 0u {
+        // Poster (clouds.poster): the sun and moon's share of the cloud's light, by luminance, in place of the light, premultiplied by the
+        // opacity like the light so the resolve averages the two together; the composite paints the tones. The flash stays as it is.
+        let ld = luma(lum_d);
+        let lit = ld / max(ld + luma(lum_a), 1e-6);
+        return MarchOut(vec4(vec3(lit * alpha), alpha), tc, vec4(min(lum_f * t_air * view.exposure, vec3(F16_MAX)), 0.0));
     }
     // Highlight shoulder on the cloud's own exposed light only: compress the max channel, keep the hue.
     let m = max(rgb.r, max(rgb.g, rgb.b));

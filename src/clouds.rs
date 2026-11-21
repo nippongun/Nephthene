@@ -49,12 +49,14 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
     let map = &wx.map;
     let (cfg, c) = (&wx.cfg, &wx.cfg.clouds);
     let sr = &cfg.storms.render;
+    // From the config as it is now: a host may replace the layer between the plugin's build and this first upload.
+    let layer = w::cycle::layer(c, cfg.clock.day_of_year, wx.hour);
     assert!(!(cfg.map.wrap && c.background.is_some()), "map.wrap repeats the map, so clouds.background (the weather outside it) never applies: unset one");
     let gpu = CloudGpu {
-        coverage_override: c.coverage_override.unwrap_or(-1.0), precip_override: -1.0,
+        coverage_override: c.coverage_override.unwrap_or(-1.0), precip_override: -1.0, cov_scale: wx.cover_scale,
         debug: c.debug_view,
         map_origin: Vec2::new(map.min_x, map.max_z), map_size: Vec2::new(map.size_x, map.size_z), world_offset: Vec2::from(cfg.map.world_offset_m),
-        bottom: c.bottom_m, top: c.top_m, base_tile: c.base_tile_m, detail_tile: c.detail_tile_m, detail_strength: c.detail_strength,
+        bottom: layer[0], top: layer[1], base_tile: c.base_tile_m, detail_tile: c.detail_tile_m, detail_strength: c.detail_strength,
         extinction: c.extinction, ambient_scale: c.ambient_scale, max_distance: c.max_distance_m, steps: c.steps, light_far: c.light_far_m, light_first: c.light_first_m,
         base_tile2: c.base_tile2_m, cov_var: c.coverage_var, curl: c.curl_m,
         light_gain: c.light_gain, shoulder: c.shoulder, shoulder_limit: c.shoulder_limit,
@@ -69,7 +71,7 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
         s_core_flare: cfg.storms.core_flare, s_anvil_wide: cfg.storms.anvil_wide, s_anvil_p: cfg.storms.anvil_p, s_shelf_ceil: cfg.storms.shelf_ceil,
         s_curtain_full: cfg.storms.fx.curtain_full, s_couple: cfg.storms.couple as u32 as f32,
         air_guard: c.air_guard as u32,
-        storm_step_opacity: c.storm_step_opacity as u32, depth_nearest: c.depth_nearest as u32, skip_empty: c.skip_empty as u32,
+        storm_step_opacity: c.storm_step_opacity as u32, depth_nearest: c.depth_nearest as u32, skip_empty: c.skip_empty as u32, column_cover: c.column_cover as u32,
         over_terrain: c.over_terrain as u32, g_min: Vec2::new(grid.min_x, grid.max_z), g_cell: grid.cell_m, g_w: grid.w, g_h: grid.h,
         ..default()
     };
@@ -137,7 +139,7 @@ pub(crate) fn drive(
             m.shadow_draw_gpu.origin = w::shadow_origin(p, r, u, wx.cfg.clouds.shadow_half_m, wx.cfg.clouds.shadow_res);
             (m.shadow_draw_gpu.right, m.shadow_draw_gpu.up) = (r, u);
         }
-        m.shadow_draw_gpu.samples = w::shadow_samples(&wx.cfg.clouds, wx.cfg.clouds.top_m - wx.cfg.clouds.bottom_m, m.gpu.sun_dir.y);
+        m.shadow_draw_gpu.samples = w::shadow_samples(&wx.cfg.clouds, wx.cloud_layer[1] - wx.cloud_layer[0], m.gpu.sun_dir.y);
         m.shadow_gpu.samples = m.shadow_draw_gpu.samples;
         let c = &wx.cfg.clouds;
         m.shadow_present = ShadowPresentGpu {
@@ -150,6 +152,10 @@ pub(crate) fn drive(
     if let Some((l, t)) = moon.iter().next() { (m.gpu.moon_dir, m.gpu.moon_color) = body(l, t); }
     // Upwind is where the noise comes from: sampling at p - drift moves the shapes downwind.
     m.gpu.wind = -*drift;
+    // The map's coverage under the cover cycle (map.cover_cycle), the same value `here` was read with this frame.
+    m.gpu.cov_scale = wx.cover_scale;
+    // The layer's base and top now (clouds.layer_cycle; clouds.bottom_m, clouds.top_m when it is off).
+    (m.gpu.bottom, m.gpu.top) = (wx.cloud_layer[0], wx.cloud_layer[1]);
     // The clouds read the advected map (map.static_gpu, the test red arm, keeps the unshifted one).
     let shift = if wx.cfg.map.static_gpu { Vec2::ZERO } else { wx.map_shift };
     m.gpu.world_offset = Vec2::from(wx.cfg.map.world_offset_m) - shift;
@@ -182,6 +188,8 @@ pub(crate) fn drive(
     (m.gpu.phase_fwd, m.gpu.phase_back, m.gpu.phase_mix) = (lk.phase_g_fwd, lk.phase_g_back, lk.phase_back_mix);
     let f = &wx.cfg.clouds.far_lod;
     (m.gpu.far_on, m.gpu.far_m, m.gpu.far_samples, m.gpu.far_detail) = (f.enabled as u32 as f32, f.start_m, f.samples.max(1) as f32, f.detail as u32 as f32);
+    let p = &wx.cfg.clouds.poster;
+    (m.gpu.poster, m.gpu.poster_edge, m.gpu.poster_aa_px, m.gpu.poster_lit_blur) = (p.enabled as u32, p.edge, p.aa_px, p.lit_blur);
 }
 
 /// Tileable cloud noise, `n`^3 RGBA8 (Schneider 2015). With `perlin` = Some(f): R is the base shape, Perlin fbm at

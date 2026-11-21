@@ -160,7 +160,13 @@
       0.0,
       0.0
     ],
-    "static_gpu": false
+    "static_gpu": false,
+    "cover_cycle": {
+      "enabled": false,
+      "hours": [],
+      "table": [],
+      "reference": 1.0
+    }
   },
   "clouds": {
     "bottom_m": 1500.0,
@@ -206,6 +212,7 @@
     "depth_nearest": true,
     "storm_step_opacity": true,
     "skip_empty": true,
+    "column_cover": false,
     "look": {
       "cov_boost": 1.5,
       "tower_vsq": 0.3,
@@ -257,6 +264,18 @@
       "street_m": 6000.0,
       "street_stretch": 1.0,
       "street_wobble": 0.5
+    },
+    "poster": {
+      "enabled": false,
+      "edge": 0.5,
+      "aa_px": 1.0,
+      "lit_blur": 1.0
+    },
+    "layer_cycle": {
+      "enabled": false,
+      "hours": [],
+      "bottom_m": [],
+      "depth_m": []
     },
     "noise": {
       "base_res": 128,

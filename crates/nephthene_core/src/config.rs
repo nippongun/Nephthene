@@ -238,12 +238,36 @@ pub struct MapCfg {
     pub start_shift_m: [f32; 2],
     /// Test red arm: the clouds keep the unshifted map while the weather here moves with it (clouds and rain disagree).
     pub static_gpu: bool,
+    /// Cloud cover through the day and the year, over the map (off by default).
+    pub cover_cycle: CoverCycle,
+}
+
+/// Cloud cover through the day and the year (`nephthene_core::cycle`, docs/weather_map.md). The coverage read from the map, with the
+/// terrain's share, is multiplied by `table`(time of year, hour) / `reference` and clamped to 1. `clouds.coverage_override` and storm
+/// cells are not scaled.
+/// `table` has one row per equal part of the year, the first part starting on day 1 (12 rows are months), and each row has one value
+/// per entry of `hours`. Values are linear between the middles of the parts and between the hours, round the year and round midnight.
+/// `reference` is the map coverage of the place the table describes: the table then holds that place's mean cover as measured
+/// (a station's sky cover by month and hour), that place gets it, and every other place keeps its ratio to it. With `reference` 1
+/// the table is the multiplier itself. Off, or with an empty table, the map is left as it is. No default table: untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct CoverCycle {
+    pub enabled: bool,
+    /// Hours of the day the columns of `table` stand at: ascending, within 0..24.
+    pub hours: Vec<f32>,
+    pub table: Vec<Vec<f32>>,
+    pub reference: f32,
+}
+impl Default for CoverCycle {
+    fn default() -> Self { CoverCycle { enabled: false, hours: Vec::new(), table: Vec::new(), reference: 1.0 } }
 }
 impl Default for MapCfg {
     fn default() -> Self {
         MapCfg { world_offset_m: [0.0, 0.0], default_px: 64, default_extent_m: 200_000.0, default_coverage: 0.45, default_coverage_swing: 0.2,
                  default_precip: 0.0, default_type: 0.6, default_dust: 0.1, default_cycles: [1.0, 1.0], default_phase: [0.4, 1.1],
-                 default_blob: [0.7, 0.3, 0.25], advect: 1.0, wrap: true, start_shift_m: [0.0, 0.0], static_gpu: false }
+                 default_blob: [0.7, 0.3, 0.25], advect: 1.0, wrap: true, start_shift_m: [0.0, 0.0], static_gpu: false,
+                 cover_cycle: CoverCycle::default() }
     }
 }
 
@@ -311,6 +335,11 @@ pub struct Clouds {
     /// tap already under the coverage threshold), and a lit sample reuses its own un-eroded density instead of looking it up again.
     /// Same pixels, fewer texture taps. Test switch (red arm of the cost gate): false takes every tap, as before.
     pub skip_empty: bool,
+    /// Coverage is the vertical cloud fraction: a column holds cloud only where the base shape at one reference level (the middle of
+    /// the type's full-density band) passes the coverage threshold, and nowhere denser than there. Off by default (the look is
+    /// unchanged; on, clouds are pillar-sided while the camera turns, docs/bugs.md); false (red arm of the coverage gate) thresholds every voxel of the 3D base shape on its own, so a column through the layer crosses several unrelated noise cells
+    /// and far more of them hold cloud than the coverage asks for.
+    pub column_cover: bool,
     /// Look constants that were shader literals.
     pub look: CloudLook,
     /// Fewer march steps and less detail toward the screen edges (off by default).
@@ -319,6 +348,10 @@ pub struct Clouds {
     pub far_lod: FarLod,
     /// How the cloud field is organised: mixed cloud types, cloud streets along the wind (off by default).
     pub formation: Formation,
+    /// Flat poster clouds: a hard silhouette and flat tones from the sun's share of the light (off by default).
+    pub poster: Poster,
+    /// The layer's base and depth through the day and the year, instead of `bottom_m` and `top_m` (off by default).
+    pub layer_cycle: LayerCycle,
     /// Procedural noise textures.
     pub noise: CloudNoise,
 }
@@ -330,8 +363,8 @@ impl Default for Clouds {
             light_first_m: 25.0, light_far_m: 1500.0, max_distance_m: 90000.0, wind_scale: 1.0, light_gain: 2.0, shoulder: 1.0, shoulder_limit: 1.7,
             render_scale: 0.5, temporal_alpha: 0.1, shadow_res: 512, shadow_half_m: 10000.0, shadow_samples: 10, shadow_every: 4, shadow_strength: 1.0,
             shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
-            enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, skip_empty: true,
-            look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), formation: Formation::default(), noise: CloudNoise::default(),
+            enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, skip_empty: true, column_cover: false,
+            look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), formation: Formation::default(), poster: Poster::default(), layer_cycle: LayerCycle::default(), noise: CloudNoise::default(),
         }
     }
 }
@@ -462,6 +495,47 @@ pub struct Formation {
 }
 impl Default for Formation {
     fn default() -> Self { Formation { type_var: 0.0, streets: 0.0, street_m: 6000.0, street_stretch: 1.0, street_wobble: 0.5 } }
+}
+
+/// Flat poster clouds, for a host's painted look. The march then writes, in place of the cloud's light, the sun and moon's share of it
+/// (direct over direct plus sky ambient, by luminance), premultiplied by the opacity like the light, so the temporal resolve averages
+/// it with the opacity and both stay as steady as the shipped clouds. The composite thresholds the resolved opacity at full resolution
+/// (`edge`) with an edge ramp `aa_px` screen pixels wide, so the silhouette is hard yet smooth: thresholding the noisy single-frame
+/// march would crawl and boil. Colour: `vec3(lit share)`, from `poster_color` in clouds_composite.wesl, which a host replaces in the
+/// shader text to paint its own tones. Read every frame. Off by default (the look is unchanged); every value untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Poster {
+    pub enabled: bool,
+    /// Resolved opacity at the silhouette (0..1).
+    pub edge: f32,
+    /// Width of the silhouette's ramp in screen pixels (> 0).
+    pub aa_px: f32,
+    /// The lit share is averaged over four bilinear taps this many resolved-buffer texels out (0 = the one texel): each texel keeps
+    /// light-march noise, which a host's tone boundary would show as grain.
+    pub lit_blur: f32,
+}
+impl Default for Poster {
+    fn default() -> Self { Poster { enabled: false, edge: 0.5, aa_px: 1.0, lit_blur: 1.0 } }
+}
+
+/// The cloud layer's base and depth through the day and the year (`nephthene_core::cycle::layer`, docs/weather_map.md): the layer
+/// runs from `bottom_m`(time) to `bottom_m`(time) + `depth_m`(time) instead of `clouds.bottom_m`..`clouds.top_m`. Both tables are read
+/// like `map.cover_cycle`'s: one row per equal part of the year (12 rows are months), one value per entry of `hours`, linear between
+/// them, round the year and round midnight; they have the same shape. Cloud bases follow the hour and the season (a dry afternoon
+/// lifts them, a winter morning lowers them) and so does the depth of the clouds, so a host with measured bases (ceilometer reports)
+/// and depths (soundings) puts them here. Off, or with empty tables, the layer is `clouds.bottom_m`..`clouds.top_m`. Storm cells keep
+/// their own heights. No default tables: untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct LayerCycle {
+    pub enabled: bool,
+    /// Hours of the day the columns stand at: ascending, within 0..24.
+    pub hours: Vec<f32>,
+    /// Cloud base above the ground (m, 0 or above).
+    pub bottom_m: Vec<Vec<f32>>,
+    /// Layer depth from the base to the top (m, above 0).
+    pub depth_m: Vec<Vec<f32>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -929,6 +1003,13 @@ mod tests {
         assert!(e.step_scale > 0.0 && e.step_scale <= 1.0, "{e:?}");
         let c = Config::from_json(r#"{"clouds": {"edge_lod": {"enabled": true}}}"#).unwrap();
         assert!(c.clouds.edge_lod.enabled && c.clouds.edge_lod.r1 == e.r1);
+    }
+    #[test]
+    fn poster_is_off_by_default_and_partial_json_keeps_the_rest() {
+        let p = Poster::default();
+        assert!(!p.enabled && !Clouds::default().poster.enabled);
+        let c = Config::from_json(r#"{"clouds": {"poster": {"enabled": true}}}"#).unwrap();
+        assert!(c.clouds.poster.enabled && c.clouds.poster.edge == p.edge && c.clouds.poster.aa_px == p.aa_px);
     }
     #[test]
     fn far_lod_is_off_by_default_and_partial_json_keeps_the_rest() {

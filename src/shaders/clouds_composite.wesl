@@ -8,6 +8,9 @@
 // a farther depth from another pixel of the block failed the test on this pixel's nearer terrain, so bare terrain showed through the
 // cloud in 8 px steps (and moved with the 4x4 offset each frame). The lightning light on the clouds is added from its own low-res march target,
 // never through the history.
+// Poster (clouds.poster): the buffer holds the sun's share of the light (premultiplied) in place of the light. The resolved opacity is
+// thresholded here, at full resolution, over a ramp poster_aa_px pixels wide (fwidth): a hard silhouette whose edge moves as smoothly
+// as the temporally resolved, bilinearly upsampled opacity, where a threshold in the march would crawl with its per-frame jitter.
 import bevy_pbr::atmosphere::{bindings::view, functions::uv_to_ray_direction};
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import super::clouds_common::Clouds;
@@ -22,6 +25,10 @@ import super::clouds_common::Clouds;
 fn with_flash(c: vec4<f32>, f: vec4<f32>) -> vec4<f32> {
     return vec4(c.rgb + f.rgb, c.a);
 }
+
+// Poster tone for a lit share (0 shade .. 1 sunlit), the view ray and the unit direction to the sun, all world space; exposed linear
+// colour, opaque. A host paints its own tones by replacing this function's text (it runs in uniform control flow, so fwidth works).
+fn poster_color(lit: f32, ray: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> { return vec3(lit); }
 
 struct Out {
     @location(0) color: vec4<f32>,
@@ -49,6 +56,16 @@ fn main(in: FullscreenVertexOutput) -> Out {
     if u.over_terrain != 0u && t > 0.0 {
         let clip = view.clip_from_world * vec4(view.world_position + uv_to_ray_direction(in.uv) * t, 1.0);
         depth = clip.z / clip.w;
+    }
+    if u.poster != 0u {
+        let a = saturate((c.a - u.poster_edge) / max(fwidth(c.a) * u.poster_aa_px, 1e-6) + 0.5);
+        // The lit share from four bilinear taps poster_lit_blur texels out (a tent over the texels around): each resolved texel keeps
+        // light-march noise, which a tone boundary would show as grain. The silhouette keeps the sharp opacity.
+        let o = u.poster_lit_blur / vec2<f32>(textureDimensions(cloud));
+        let b = textureSampleLevel(cloud, cloud_sampler, in.uv + o, 0.0) + textureSampleLevel(cloud, cloud_sampler, in.uv - o, 0.0)
+            + textureSampleLevel(cloud, cloud_sampler, in.uv + vec2(o.x, -o.y), 0.0) + textureSampleLevel(cloud, cloud_sampler, in.uv + vec2(-o.x, o.y), 0.0);
+        let lit = saturate(b.r / max(b.a, 1e-6));
+        return Out(with_flash(vec4(poster_color(lit, uv_to_ray_direction(in.uv), u.sun_dir) * a, a), f * a), depth);
     }
     return Out(with_flash(c, f), depth);
 }
