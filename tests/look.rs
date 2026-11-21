@@ -17,6 +17,7 @@
 //! G63: `clouds.look.air_scale` takes the navy out of cloud bases: the darkest 5% of opaque cloud is less blue (blue minus red) with the aerial in-scatter halved, by more than the jitter-pattern spread.
 //! G64: `clouds.noise.mips` calms the far band: the frame-to-frame change 0-10 deg above the horizon under a turning camera is lower with mips, by more than the jitter-pattern spread.
 //! G65: `clouds.noise.mips` takes the stipple out of far opaque cloud: the high-pass std of opaque cloud beyond 10 km (depth probe) is lower with mips, by more than the jitter-pattern spread.
+//! G66: `clouds.noise.perlin_worley_remap` billows the outline: the roughness P^2/A of the alpha probe's 0.5 contour is higher with the remapped base tile, by more than the jitter-pattern spread; `skip_empty` still changes no pixel with it on.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -785,4 +786,53 @@ fn g65_noise_mips_take_the_stipple_out_of_far_cloud() {
     if green <= 3.0 * spread { f.push(format!("mips do not lower the far stipple beyond the pattern spread: {green:.3} <= {:.3}", 3.0 * spread)); }
     if red.abs() > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.3}; the gate cannot fail")); }
     finish("G65", f);
+}
+
+/// G66: outline roughness with the Perlin-Worley base tile. Pose sky_up, 12 h, `clouds.coverage_override` 0.4, 960x540, alpha probe
+/// (`debug_view` 4), defaults otherwise. Metric: `roughness` (P^2/A of alpha >= half of full, G50's) with each arm's own full. Floor: the
+/// off arm's roughness at three jitter patterns (`G58_STEPS`); budget: on minus off (mean) must exceed three times that spread, a stated
+/// margin over the pattern noise. Red arm: the flag false as the "on" arm on another pattern. Reported, not budgeted: the covered
+/// fraction (alpha >= half of full) on against off (the tile is rank-equalised, so it should match). Then `skip_empty` on against off
+/// with the flag on, normal look, must differ by at most G47's one level (its early return needs a bound that still holds), and one
+/// step fewer (`clouds.steps` 71) must read above that, or the comparison could not see a change.
+fn shot66(label: &str, step: &str, sets: &[&str]) -> RgbImage {
+    let st = format!("resolve.jitter_step={step}");
+    let mut a = vec!["--hour", "12.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "clouds.coverage_override=0.4", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", &st];
+    for s in sets { a.extend(["--set", *s]); }
+    read(&shoot(label, "sky_up", &a), "sky_up")
+}
+
+fn covered(alpha: &RgbImage, full: f32) -> f32 { alpha.pixels().filter(|p| p[0] as f32 >= 0.5 * full).count() as f32 / (alpha.width() * alpha.height()) as f32 }
+
+#[test]
+#[ignore = "manual gate"]
+fn g66_perlin_worley_remap_roughens_outlines() {
+    const REMAP: &str = "clouds.noise.perlin_worley_remap=true";
+    let probe = |tag: &str, sets: &[&str]| -> Vec<(f32, f32)> {
+        G58_STEPS.iter().enumerate().map(|(i, st)| {
+            let a = shot66(&format!("g66_{tag}{i}"), st, &[&["clouds.debug_view=4"], sets].concat());
+            let full = full_of(&a);
+            (roughness(&a, full), covered(&a, full))
+        }).collect()
+    };
+    let (off, on) = (probe("off", &[]), probe("on", &[REMAP]));
+    let (ro, rn): (Vec<f32>, Vec<f32>) = (off.iter().map(|v| v.0).collect(), on.iter().map(|v| v.0).collect());
+    let spread = ro.iter().cloned().fold(f32::MIN, f32::max) - ro.iter().cloned().fold(f32::MAX, f32::min);
+    let green = mean(&rn) - mean(&ro);
+    let red = ro[0] - ro[1];
+    println!("G66 outline roughness P^2/A: flag off {ro:.2?} (floor = spread {spread:.2}), on {rn:.2?}; gain {green:.2}, budget > 3 x spread = {:.2}; red arm (off as the on arm, another pattern) {red:.2}", 3.0 * spread);
+    println!("G66 report: covered fraction at coverage 0.4 (alpha >= half of full): off {:.4}, on {:.4}", mean(&off.iter().map(|v| v.1).collect::<Vec<_>>()), mean(&on.iter().map(|v| v.1).collect::<Vec<_>>()));
+    let mut f = vec![];
+    if mean(&ro) <= 0.0 { f.push("no outline in the off arm".into()); }
+    if green <= 3.0 * spread { f.push(format!("outlines not rougher beyond the pattern spread: {green:.2} <= {:.2}", 3.0 * spread)); }
+    if red.abs() > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.2}; the gate cannot fail")); }
+
+    let s0 = shot66("g66_skip_on", G58_STEPS[0], &[REMAP]);
+    let s1 = shot66("g66_skip_off", G58_STEPS[0], &[REMAP, "clouds.skip_empty=false"]);
+    let s2 = shot66("g66_steps_red", G58_STEPS[0], &[REMAP, "clouds.steps=71"]);
+    let (d, r) = (max_diff(&s0, &s1), max_diff(&s0, &s2));
+    println!("G66 skip_empty with the remapped tile: largest difference on vs off {d} levels (budget <= 1, G47's); red arm (steps 71) {r}");
+    if d > 1 { f.push(format!("skip_empty changed the remapped picture by {d} levels")); }
+    if r <= 1 { f.push(format!("skip_empty red arm {r} <= 1: the comparison cannot see a small change")); }
+    finish("G66", f);
 }
