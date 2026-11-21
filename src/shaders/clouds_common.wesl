@@ -155,6 +155,8 @@ struct Clouds {
     cov_scale: f32,
     // clouds.light_mean_erode: 1 = the light march erodes the base density by the detail's mean (as the shadow pass does), so the sun reaches an eroded edge; 0 = un-eroded base.
     light_mean_erode: u32,
+    // clouds.look.ambient_cover: the sky's ambient light under thick cloud falls as 1 / (1 + this x optical depth above the sample); 0 = off.
+    ambient_cover: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).

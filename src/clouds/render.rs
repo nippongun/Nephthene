@@ -113,6 +113,8 @@ pub struct CloudGpu {
     pub cov_scale: f32,
     /// clouds.light_mean_erode (1 = the light march erodes by the detail's mean; 0 = today). See clouds_march.wesl `body_light`.
     pub light_mean_erode: u32,
+    /// clouds.look.ambient_cover: the sky ambient falls as 1 / (1 + ambient_cover x optical depth above the sample). See clouds_march.wesl.
+    pub ambient_cover: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.

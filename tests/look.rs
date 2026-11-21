@@ -6,6 +6,7 @@
 //! G50: `clouds.look.base_erode` carves billows, so the outline is rougher at the same area; `clouds.skip_empty` still changes no
 //! pixel under that erosion (G47's check with the erosion on).
 //! G53: `clouds.light_mean_erode` lets the sun reach an eroded cloud edge: edges near the sun are clearly brighter than edges away from it.
+//! G54: `clouds.look.ambient_cover` darkens the sky light under thick cloud: opaque cloud gets darker and not bluer.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -194,4 +195,56 @@ fn g53_light_mean_erode_gives_a_silver_lining() {
     if r_on < G53_RIM { f.push(format!("no silver lining: {r_on:.2} < {G53_RIM}")); }
     if r_red >= G53_RIM { f.push(format!("red arm {r_red:.2} >= {G53_RIM}: the gate cannot fail")); }
     finish("G53", f);
+}
+
+/// Hour `hour`, coverage 0.6, no rays, storms or ground fog, plus `sets`. (G54's own frame: `shot` is hour 16, coverage 0.5.)
+fn shot54(label: &str, pose: &str, hour: &str, sets: &[&str]) -> RgbImage {
+    let mut args = vec!["--hour", hour, "--size", "960x540", "--timeout", "900", "--set", "clouds.coverage_override=0.6", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false"];
+    for s in sets { args.extend(["--set", *s]); }
+    read(&shoot(label, pose, &args), pose)
+}
+
+/// The value `ambient_cover` stands for: 0.75 (1 - g) for droplets g = 0.85 is 0.11 (the physical value, as `ms_k`); 0.15 is a round value just above it.
+const G54_COVER: &str = "clouds.look.ambient_cover=0.15";
+
+/// Pose sky_up, 12 h. Opaque cloud = alpha probe (`debug_view` 4) > 0.95 of `full_of`, from the red arm's frame (the knob changes light only).
+/// (a) the median display luma over those pixels with the knob on is lower than off by more than the noise floor (the off arm shot twice:
+/// the difference of its two medians); (b) the mean blue minus red over them is not higher on than off: bases go grey, not lavender.
+/// Red arm: `ambient_cover=0` (today) is the off arm itself; its repeat differs by the noise floor only, which the budget must exceed.
+/// Report only: p95 luma change of opaque cloud at sky_east 16 h (lit sides) and the `debug_view` 3 (sky ambient) medians.
+#[test]
+#[ignore = "manual gate"]
+fn g54_ambient_cover_greys_thick_bases() {
+    let pose = "sky_up";
+    let alpha = shot54("g54_alpha", pose, "12.0", &["clouds.debug_view=4"]);
+    let full = full_of(&alpha);
+    let body: Vec<(u32, u32)> = alpha.enumerate_pixels().filter(|(_, _, a)| a[0] as f32 / full > 0.95).map(|(x, y, _)| (x, y)).collect();
+    println!("G54 opaque pixels: {}", body.len());
+    assert!(body.len() > 100, "no opaque cloud to measure");
+    let lum = |im: &RgbImage| median(body.iter().map(|&(x, y)| luma(im.get_pixel(x, y))).collect());
+    let b_r = |im: &RgbImage| mean(&body.iter().map(|&(x, y)| { let p = im.get_pixel(x, y); p[2] as f32 - p[0] as f32 }).collect::<Vec<_>>());
+    let off = shot54("g54_off", pose, "12.0", &[]);
+    let off2 = shot54("g54_off2", pose, "12.0", &[]);
+    let on = shot54("g54_on", pose, "12.0", &[G54_COVER]);
+    let (l_off, l_off2, l_on) = (lum(&off), lum(&off2), lum(&on));
+    let floor = (l_off - l_off2).abs();
+    let (br_off, br_on) = (b_r(&off), b_r(&on));
+    println!("G54a opaque cloud median luma: ambient_cover 0.15 {l_on:.2}, red arm (0) {l_off:.2}, red arm repeated {l_off2:.2} (noise floor {floor:.3}), budget: on < off - floor");
+    println!("G54b opaque cloud mean blue-red: on {br_on:.2}, off {br_off:.2}, budget: on <= off");
+
+    // Report only.
+    let (ea, e_off, e_on) = (shot54("g54_east_alpha", "sky_east", "16.0", &["clouds.debug_view=4"]), shot54("g54_east_off", "sky_east", "16.0", &[]), shot54("g54_east_on", "sky_east", "16.0", &[G54_COVER]));
+    let fe = full_of(&ea);
+    let lit: Vec<(u32, u32)> = ea.enumerate_pixels().filter(|(_, _, a)| a[0] as f32 / fe > 0.95).map(|(x, y, _)| (x, y)).collect();
+    let p95 = |im: &RgbImage| { let mut v: Vec<f32> = lit.iter().map(|&(x, y)| luma(im.get_pixel(x, y))).collect(); v.sort_by(|a, b| a.total_cmp(b)); v.get(v.len() * 95 / 100).copied().unwrap_or(0.0) };
+    println!("G54 report: sky_east 16 h opaque cloud ({} px) p95 luma on {:.2}, off {:.2}", lit.len(), p95(&e_on), p95(&e_off));
+    let amb_off = shot54("g54_amb_off", pose, "12.0", &["clouds.debug_view=3"]);
+    let amb_on = shot54("g54_amb_on", pose, "12.0", &["clouds.debug_view=3", G54_COVER]);
+    println!("G54 report: debug_view 3 (sky ambient, /8) opaque-cloud median luma: on {:.2}, off {:.2}", lum(&amb_on), lum(&amb_off));
+
+    let mut f = vec![];
+    if l_on >= l_off - floor { f.push(format!("bases not darker: {l_on:.2} >= {:.2}", l_off - floor)); }
+    if floor >= l_off - l_on { f.push(format!("noise floor {floor:.3} not under the change {:.2}: the gate cannot tell", l_off - l_on)); }
+    if br_on > br_off { f.push(format!("bluer: blue-red {br_on:.2} > {br_off:.2}")); }
+    finish("G54", f);
 }
