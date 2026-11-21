@@ -251,6 +251,7 @@ fn fog_density(texel: vec4<f32>, g: f32, y: f32, dtop: f32, n: f32) -> f32 {
 }
 
 // Near cloud shadow cookie (nephthene_core shadow_*): sun transmittance through the cloud layer above p, 1 when there is no cookie.
+@if(FAR_SHADOW)
 fn cloud_shadow_near(p: vec3<f32>) -> f32 {
     if f.sh_on <= 0.0 { return 1.0; }
     let l = vec2(dot(p - f.sh_origin, f.sh_right), dot(p - f.sh_origin, f.sh_up)) / f.sh_half;
@@ -259,6 +260,7 @@ fn cloud_shadow_near(p: vec3<f32>) -> f32 {
 }
 
 // Far cookie (clouds.shadow_far_m): the same light-plane map, coarser and wider; 1 outside it.
+@if(FAR_SHADOW)
 fn cloud_shadow_far(p: vec3<f32>) -> f32 {
     let l = vec2(dot(p - f.sh_far_origin, f.sh_far_right), dot(p - f.sh_far_origin, f.sh_far_up)) / f.sh_far_half;
     if any(abs(l) > vec2(1.0)) { return 1.0; }
@@ -266,12 +268,24 @@ fn cloud_shadow_far(p: vec3<f32>) -> f32 {
 }
 
 // Share of the far cookie at p: 0 inside the near cookie's inner (1 - sh_far_blend) of its half-width, 1 at its edge and beyond.
+@if(FAR_SHADOW)
 fn far_weight(p: vec3<f32>) -> f32 {
     let l = vec2(dot(p - f.sh_origin, f.sh_right), dot(p - f.sh_origin, f.sh_up)) / f.sh_half;
     return smoothstep(1.0 - f.sh_far_blend, 1.0, max(abs(l.x), abs(l.y)));
 }
 
 // Cloud shadow cookie: the near one, fading into the far one toward and beyond its edge (the near one alone when the far one is off).
+// Without FAR_SHADOW (clouds.shadow_far_m is 0) the shader is the near cookie alone, as it was before the far one existed: a runtime branch
+// around a shared body let the compiler contract the arithmetic differently (1 level at a few pixels).
+@if(!FAR_SHADOW)
+fn cloud_shadow(p: vec3<f32>) -> f32 {
+    if f.sh_on <= 0.0 { return 1.0; }
+    let l = vec2(dot(p - f.sh_origin, f.sh_right), dot(p - f.sh_origin, f.sh_up)) / f.sh_half;
+    if any(abs(l) > vec2(1.0)) { return 1.0; }
+    return textureSampleLevel(cookie, smp, vec2(0.5 - 0.5 * l.x, 0.5 + 0.5 * l.y), 0.0).r;
+}
+
+@if(FAR_SHADOW)
 fn cloud_shadow(p: vec3<f32>) -> f32 {
     let near = cloud_shadow_near(p);
     if f.sh_far_on <= 0.0 || f.sh_on <= 0.0 { return near; }
@@ -282,11 +296,20 @@ fn cloud_shadow(p: vec3<f32>) -> f32 {
 
 // Share of a surface's colour the far cookie takes away at p: the direct-sun share, where the far cookie shadows it, under the near cookie's own
 // light (inside the fade the light's cookie has already darkened the surface by the near value). 0 inside the near cookie and when the far one is off.
+@if(FAR_SHADOW)
 fn far_shade(p: vec3<f32>) -> f32 {
     if f.sh_far_on <= 0.0 || f.sh_on <= 0.0 { return 0.0; }
     let w = far_weight(p);
     if w <= 0.0 { return 0.0; }
     return f.sh_far_direct * w * (1.0 - cloud_shadow_far(p)) * cloud_shadow_near(p);
+}
+
+// The far cookie's share of a surface's own light (see the call in `low`): the scene colour less the aerial in-scatter, scaled by far_shade.
+@if(FAR_SHADOW)
+fn far_surface(p: vec3<f32>, uv: vec2<f32>, a_ap: vec3<f32>) -> vec3<f32> {
+    let dims = vec2<f32>(textureDimensions(scene));
+    let c = textureLoad(scene, vec2<i32>(clamp(uv * dims, vec2(0.0), dims - 1.0)), 0).rgb;
+    return far_shade(p) * max(c - a_ap, vec3(0.0));
 }
 
 // Mean sky radiance over the upper hemisphere: 3 rings x 8 azimuths of the sky-view LUT, weighted by ring solid angle. A low sun leaves
@@ -394,11 +417,8 @@ fn march_low(in: FullscreenVertexOutput) -> Low {
         x_ap = shadowed(eye, d, t_occ, pcg(u32(in.position.x) + 4096u * u32(in.position.y) + f.frame * 16777619u + 7u)) * (vec3(1.0) - kept(dot(d, f.sun_dir))) * a_ap;
         // Far cloud shadow on the surface itself: the light's cookie ends at the near cookie's edge, so the far cookie's direct-sun share comes off the
         // surface's own light here: the scene colour less the aerial in-scatter on the way to it (which the term above already shadows).
-        if f.sh_far_on > 0.0 && t_scene > 0.0 {
-            let dims0 = vec2<f32>(textureDimensions(scene));
-            let fin0 = textureLoad(scene, vec2<i32>(clamp(in.uv * dims0, vec2(0.0), dims0 - 1.0)), 0).rgb;
-            x_ap += far_shade(eye + d * t_scene) * max(fin0 - a_ap, vec3(0.0));
-        }
+        @if(FAR_SHADOW)
+        if f.sh_far_on > 0.0 && t_scene > 0.0 { x_ap += far_surface(eye + d * t_scene, in.uv, a_ap); }
         // Only what the transparents in front let through (sky.cloud_shafts_unbounded off): the in-scatter sits in the opaque scene, and
         // alpha-blended glass (which writes no depth) passes a share of it, final / opaque per channel. Without this the full correction
         // came off a glass pixel that holds a fraction of it: negative, black and red cloud-shaped cut-outs in window glass.

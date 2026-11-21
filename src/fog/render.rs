@@ -123,7 +123,7 @@ pub(crate) struct FogRender {
     scene_layout: BindGroupLayoutDescriptor, shader: Handle<Shader>, fullscreen: FullscreenShader,
     smp: Sampler, repeat: Sampler, nearest: Sampler, ubo: UniformBuffer<FogGpu>,
     /// March pipeline per MSAA, resolve pipeline per MSAA, composite pipeline per (MSAA, target format).
-    march: HashMap<bool, CachedRenderPipelineId>, resolve: HashMap<bool, CachedRenderPipelineId>, composite: HashMap<(bool, TextureFormat), CachedRenderPipelineId>,
+    march: HashMap<(bool, bool), CachedRenderPipelineId>, resolve: HashMap<bool, CachedRenderPipelineId>, composite: HashMap<(bool, TextureFormat), CachedRenderPipelineId>,
 }
 
 /// The view's pipelines, its half-resolution march targets (premultiplied fog, surface distance) and the resolved history pair
@@ -186,12 +186,15 @@ fn prepare(
     for (e, view, msaa, target, over, hist) in &views {
         let (ms, format) = (*msaa != Msaa::Off, target.main_texture_format());
         let defs = if ms { vec!["MULTISAMPLED".into()] } else { vec![] };
-        let march = *render.march.entry(ms).or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
+        // The far cloud-shadow code is compiled in only while clouds.shadow_far_m is on, so the default shader is the one from before it existed.
+        let far = params.gpu.sh_far_on > 0.0;
+        let march_defs: Vec<bevy::shader::ShaderDefVal> = defs.iter().cloned().chain(far.then(|| "FAR_SHADOW".into())).collect();
+        let march = *render.march.entry((ms, far)).or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("ground_fog_march".into()),
             layout: vec![render.atmo.clone(), render.data[ms as usize].clone(), render.scene_layout.clone()],
             vertex: render.fullscreen.to_vertex_state(),
             fragment: Some(FragmentState {
-                shader: render.shader.clone(), entry_point: Some("march_low".into()), shader_defs: defs.clone(),
+                shader: render.shader.clone(), entry_point: Some("march_low".into()), shader_defs: march_defs,
                 targets: vec![Some(TextureFormat::Rgba16Float.into()), Some(TextureFormat::R32Float.into())], ..default()
             }),
             ..default()
