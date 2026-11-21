@@ -281,6 +281,11 @@ pub struct Clouds {
     pub extinction: f32, pub ambient_scale: f32,
     /// Eye-march steps (up to `horizon_step_boost` x near the horizon).
     pub steps: u32,
+    /// The light march's far segment (`light_far_m`) is one tap at a random place in its middle half. Near a cloud edge that tap hits or
+    /// misses the cloud, so the light is bimodal from pixel to pixel and a dozen averaged visits leave a speckled patch (a dark blotch at a
+    /// gap beside the sun, strong density ramps). This many taps, stratified over the segment, average the hits within one visit.
+    /// 1 = the one tap as before. Untuned; the default keeps the look before.
+    pub light_far_taps: u32,
     pub light_first_m: f32, pub light_far_m: f32, pub max_distance_m: f32, pub wind_scale: f32,
     pub light_gain: f32, pub shoulder: f32, pub shoulder_limit: f32,
     /// March-buffer scale (1.0 = full resolution).
@@ -364,7 +369,7 @@ impl Default for Clouds {
         Clouds {
             bottom_m: 1500.0, top_m: 6000.0, base_tile_m: 11000.0, detail_tile_m: 400.0, detail_strength: 0.6,
             base_tile2_m: 4300.0, coverage_var: 0.5, curl_m: 120.0, extinction: 0.04, ambient_scale: 1.0, steps: 72,
-            light_first_m: 25.0, light_far_m: 1500.0, max_distance_m: 90000.0, wind_scale: 1.0, light_gain: 2.0, shoulder: 1.0, shoulder_limit: 1.7,
+            light_far_taps: 1, light_first_m: 25.0, light_far_m: 1500.0, max_distance_m: 90000.0, wind_scale: 1.0, light_gain: 2.0, shoulder: 1.0, shoulder_limit: 1.7,
             render_scale: 0.5, temporal_alpha: 0.1, shadow_res: 512, shadow_half_m: 10000.0, shadow_samples: 10, shadow_every: 4, shadow_strength: 1.0,
             shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
             enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, skip_empty: true, light_mean_erode: false, column_cover: false,
@@ -434,13 +439,19 @@ pub struct CloudLook {
     /// is 1 / (1 + 0.75 (1 - g) od) in the two-stream approximation (Meador & Weaver 1980; Bohren 1987), so this stands for 0.75 (1 - g)
     /// (0.11 for g = 0.85). Bases go dark and grey. 0 = off. Untuned; the default keeps the look before.
     pub ambient_cover: f32,
+    /// Ambient occlusion (`ambient_occlusion`) takes the sample's density as the density of the cloud above and below it. The eroded
+    /// density jumps between 0 and 1 inside one eye-march step (detail finer than the step), and the occlusion is exponential in it, so
+    /// the jitter average of a coarse march keeps a bias that follows the detail: ripple bands in the bases. With this above 0 the
+    /// occlusion reads the density before the detail erosion, capped at this value (the occlusion of a dense body saturates anyway, and
+    /// the cap bounds how fast it can change between samples). 0 = off, the eroded density as before. Untuned; the default keeps the look before.
+    pub ambient_density_cap: f32,
 }
 impl Default for CloudLook {
     fn default() -> Self {
         CloudLook { cov_boost: 1.5, tower_vsq: 0.3, tower_billow: 0.5, background_blend: 0.05, vary_tile_mul: 2.3,
                     horizon_step_boost: 3.0, horizon_step_y: 0.5, cheap_empty_steps: 6, ambient_occlusion: 0.0,
                     ms_octaves: 3, ms_a: 0.5, ms_b: 0.5, ms_c: 0.5, ms_fill: 0.0, ms_k: 0.11, edge_gain: 1.0, density_top: 1.0,
-                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0 }
+                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0, ambient_density_cap: 0.0 }
     }
 }
 

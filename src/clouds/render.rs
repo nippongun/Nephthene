@@ -115,6 +115,10 @@ pub struct CloudGpu {
     pub light_mean_erode: u32,
     /// clouds.look.ambient_cover: the sky ambient falls as 1 / (1 + ambient_cover x optical depth above the sample). See clouds_march.wesl.
     pub ambient_cover: f32,
+    /// clouds.look.ambient_density_cap: the ambient occlusion reads the un-eroded density capped at this (0 = the eroded density). See clouds_march.wesl.
+    pub ambient_density_cap: f32,
+    /// clouds.light_far_taps: stratified taps in the light march's far segment (1 = one, as before). See clouds_march.wesl `body_light`.
+    pub light_far_taps: u32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.

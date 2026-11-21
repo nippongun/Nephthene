@@ -11,6 +11,8 @@
 //! G56: `clouds.look.base_rise` / `top_fade` shape the profile: a wide rise makes the base translucent, a late fade keeps the top opaque.
 //! G57: `clouds.look.phase_g_fwd` / `phase_g_back` / `phase_back_mix` steer light: edge brightness near the sun over far from it.
 //! G58: the temporal resolve averages the march jitter away: the jitter noise of the contrast preset is below a weaker resolve's by more than a real noise floor (pattern spread over `resolve.jitter_step`).
+//! G60: `clouds.look.ambient_density_cap` takes the ripple bands out of cloud bases: the 3-30 px band of the default march lies closer to the converged march's, by more than the jitter-pattern spread.
+//! G61: `clouds.light_far_taps` takes the speckle out of the sun-side gap: the jitter noise of the light march's far segment halves, beyond the pattern spread.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -447,4 +449,117 @@ fn g58_temporal_resolve_averages_the_jitter_away() {
     if n < 1000 { f.push("no opaque cloud to measure".into()); }
     if g1 >= r0 { f.push(format!("the resolve does not average the jitter away: shipped max {g1:.3} >= weak resolve min {r0:.3}")); }
     finish("G58", f);
+}
+
+/// G60: ripple bands in the bases. The default look with the two ambient terms on at the values of docs/plans/cloud_look_2.md's presets A and B (ambient light dominates the bases, so the bands are not buried under direct light), pose sky_west
+/// 16 h, coverage 0.7. The ambient occlusion and the cover term are exponential in the density of the sample, and the eroded density
+/// jumps between 0 and 1 inside one eye-march step, so the jitter average of a coarse march keeps a bias that follows the detail:
+/// wavy bands, 3-30 px, that a march of 800 steps does not have. The metric is that bias: mean |band(a) - band(converged)| over opaque
+/// cloud, band = 3x3 box mean minus 15x15 box mean of luma, a = the default `clouds.steps`, converged = `clouds.steps` 800 of the same
+/// arm. The noise floor is real: the same metric with the jitter pattern varied (`resolve.jitter_step`, three patterns), which moves the
+/// default march's bias by what the jitter leaves, not by what the arm changes.
+const G60_PRESET: [&str; 4] = ["clouds.look.ambient_occlusion=0.15", "clouds.look.ambient_cover=0.08", "clouds.coverage_override=0.7", "storms.enabled=false"];
+
+fn shot60(label: &str, sets: &[&str]) -> RgbImage {
+    let mut a = vec!["--hour", "16.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false"];
+    for s in G60_PRESET.iter().chain(sets) { a.extend(["--set", *s]); }
+    read(&shoot(label, "sky_west", &a), "sky_west")
+}
+
+/// Mean of the (2r+1)^2 box around each pixel (separable, clamped at the frame edge).
+fn box_mean(v: &[f32], w: usize, h: usize, r: i64) -> Vec<f32> {
+    let pass = |src: &[f32], horizontal: bool| -> Vec<f32> {
+        (0..h as i64).flat_map(|y| (0..w as i64).map(move |x| (x, y))).map(|(x, y)| {
+            let n = (2 * r + 1) as f32;
+            (-r..=r).map(|k| { let (u, t) = if horizontal { ((x + k).clamp(0, w as i64 - 1), y) } else { (x, (y + k).clamp(0, h as i64 - 1)) }; src[t as usize * w + u as usize] }).sum::<f32>() / n
+        }).collect()
+    };
+    pass(&pass(v, true), false)
+}
+
+/// Luma's 3-30 px band: 3x3 box mean minus 15x15 box mean.
+fn band_img(im: &RgbImage) -> Vec<f32> {
+    let (w, h) = (im.width() as usize, im.height() as usize);
+    let l: Vec<f32> = im.pixels().map(luma).collect();
+    box_mean(&l, w, h, 1).iter().zip(box_mean(&l, w, h, 7)).map(|(a, b)| a - b).collect()
+}
+
+/// Mean |band(a) - band(b)| over `mask`.
+fn band_gap(a: &[f32], b: &[f32], mask: &[bool]) -> f32 {
+    let d: Vec<f32> = a.iter().zip(b).zip(mask).filter(|(_, m)| **m).map(|((x, y), _)| (x - y).abs()).collect();
+    mean(&d)
+}
+
+/// Budget: with the cap (0.25) the default march's band bias is at most 0.75 of the red arm's (cap 0 = today), and the improvement is
+/// more than three times the noise floor, the spread of the red arm's bias over the three jitter patterns. Reasons: a quarter less
+/// error is the least that reads as fewer bands; three times the floor keeps a pattern-to-pattern wobble from passing as an improvement.
+/// Red arm: `ambient_density_cap=0` is the arm itself. The cap's look cost is printed (mean luma of opaque cloud, on over red).
+#[test]
+#[ignore = "manual gate"]
+fn g60_ambient_density_cap_removes_ripple_bands() {
+    let alpha = shot60("g60_alpha", &["clouds.debug_view=4"]);
+    let (w, h, full) = (alpha.width() as i32, alpha.height() as i32, full_of(&alpha));
+    let on = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && alpha.get_pixel(x as u32, y as u32)[0] as f32 / full > 0.95;
+    let mask: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| (-7..=7).all(|j| (-7..=7).all(|i| on(x + i, y + j)))).collect();
+    let n = mask.iter().filter(|b| **b).count();
+    let arm = |tag: &str, cap: &str| -> (Vec<f32>, RgbImage) {
+        let cap = format!("clouds.look.ambient_density_cap={cap}");
+        let im = shot60(&format!("g60_{tag}"), &[&cap]);
+        let truth = shot60(&format!("g60_{tag}_800"), &[&cap, "clouds.steps=800"]);
+        (band_img(&truth), im)
+    };
+    let (truth_red, im_red) = arm("red", "0");
+    let (truth_on, im_on) = arm("on", "0.25");
+    let (b_red, b_on) = (band_gap(&band_img(&im_red), &truth_red, &mask), band_gap(&band_img(&im_on), &truth_on, &mask));
+    let floor: Vec<f32> = G58_STEPS.iter().map(|st| {
+        let step = format!("resolve.jitter_step={st}");
+        band_gap(&band_img(&shot60(&format!("g60_floor_{st}"), &["clouds.look.ambient_density_cap=0", &step])), &truth_red, &mask)
+    }).collect();
+    let spread = floor.iter().cloned().fold(f32::MIN, f32::max) - floor.iter().cloned().fold(f32::MAX, f32::min);
+    let lum = |im: &RgbImage| mean(&im.pixels().zip(&mask).filter(|(_, m)| **m).map(|(p, _)| luma(p)).collect::<Vec<_>>());
+    println!("G60 band bias vs the 800-step march ({n} opaque px, luma levels): cap 0.25 {b_on:.3}, red arm (cap 0) {b_red:.3}, ratio {:.3}; red arm over 3 jitter patterns {floor:.3?} (floor = spread {spread:.4}); budget on <= 0.75 red and red - on > 3 x floor = {:.4}; mean opaque luma on {:.1}, red {:.1}", b_on / b_red, 3.0 * spread, lum(&im_on), lum(&im_red));
+    let mut f = vec![];
+    if n < 1000 { f.push("no opaque cloud to measure".into()); }
+    if b_on > 0.75 * b_red { f.push(format!("bands not reduced: {b_on:.3} > 0.75 x {b_red:.3}")); }
+    if b_red - b_on <= 3.0 * spread { f.push(format!("the improvement {:.4} is not over three times the noise floor {spread:.4}", b_red - b_on)); }
+    finish("G60", f);
+}
+
+/// G61: the dark speckled blotch beside the gap near the sun (preset C of docs/plans/cloud_look_2.md, sky_west 16 h, coverage 0.7). The
+/// light march's far segment is one tap at a random place in the middle half of 1500 m; near a cloud edge it hits or misses, so the light
+/// is bimodal from pixel to pixel and the dozen visits a settled frame averages leave a speckled patch. The metric is G58's: the jitter
+/// noise, std(hp(a) - hp(b)) / sqrt 2 for two renders that differ only in `resolve.jitter_step` (the cloud itself cancels), over the window
+/// of the blotch (x 720-820, y 60-150 of 1600x900, the verifier's box). Three patterns give three pairs; their spread is the floor.
+const G61_PRESET: [&str; 15] = ["clouds.light_mean_erode=true", "clouds.light_gain=12", "clouds.ambient_scale=0.2", "clouds.look.ambient_occlusion=0.5",
+    "clouds.shoulder=4", "clouds.shoulder_limit=12", "clouds.look.ms_fill=0.5", "clouds.look.ms_k=0.11", "clouds.look.edge_gain=3",
+    "clouds.look.density_top=2.5", "clouds.look.base_erode=0.5", "clouds.look.ambient_cover=0.6", "clouds.look.phase_g_fwd=0.95",
+    "clouds.look.phase_back_mix=0.2", "clouds.coverage_override=0.7"];
+
+fn noise61(tag: &str, sets: &[&str], mask: &[bool]) -> [f32; 3] {
+    let hp: Vec<Vec<f32>> = G58_STEPS.iter().map(|st| {
+        let step = format!("resolve.jitter_step={st}");
+        let mut a = vec!["--hour", "16.0", "--size", "1600x900", "--timeout", "900", "--settle", "200", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false", "--set", &step];
+        for s in G61_PRESET.iter().chain(sets) { a.extend(["--set", *s]); }
+        high_pass_img(&read(&shoot(&format!("g61_{tag}_{st}"), "sky_west", &a), "sky_west"))
+    }).collect();
+    [pair_noise(&hp[0], &hp[1], mask), pair_noise(&hp[0], &hp[2], mask), pair_noise(&hp[1], &hp[2], mask)]
+}
+
+/// Budget: the jitter noise with two far taps is at most half of the one tap's (the red arm, `light_far_taps=1`, today), and the largest
+/// of its three estimates lies under the smallest of the red arm's (the two ranges, each the arm's own noise floor, do not overlap).
+/// Reason: half the amplitude is the least that reads as a calmer patch (6 dB); the ranges keep a pattern-to-pattern wobble from passing.
+#[test]
+#[ignore = "manual gate"]
+fn g61_far_taps_calm_the_sun_side_speckle() {
+    // ponytail: the verifier's box for the blotch at 1600x900; a different pose or size needs another window.
+    let mask: Vec<bool> = (0..900).flat_map(|y| (0..1600).map(move |x| (60..150).contains(&y) && (720..820).contains(&x))).collect();
+    let (red, on) = (noise61("red", &["clouds.light_far_taps=1"], &mask), noise61("on", &["clouds.light_far_taps=2"], &mask));
+    let range = |v: &[f32; 3]| (v.iter().cloned().fold(f32::MAX, f32::min), v.iter().cloned().fold(f32::MIN, f32::max));
+    let ((r0, r1), (o0, o1)) = (range(&red), range(&on));
+    println!("G61 jitter noise in the blotch window (luma levels, 5x5 high-pass), 3 jitter patterns: red arm (1 tap) {red:.3?} (mean {:.3}, spread {:.3}), 2 taps {on:.3?} (mean {:.3}, spread {:.3}); budget: mean on <= 0.5 x mean red = {:.3} and max on {o1:.3} < min red {r0:.3}", mean(&red), r1 - r0, mean(&on), o1 - o0, 0.5 * mean(&red));
+    let mut f = vec![];
+    if mean(&red) <= 0.0 { f.push("no noise in the red arm to measure".into()); }
+    if mean(&on) > 0.5 * mean(&red) { f.push(format!("noise not halved: {:.3} > 0.5 x {:.3}", mean(&on), mean(&red))); }
+    if o1 >= r0 { f.push(format!("the ranges overlap: max on {o1:.3} >= min red {r0:.3}")); }
+    finish("G61", f);
 }

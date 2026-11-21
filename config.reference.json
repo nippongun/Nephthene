@@ -180,6 +180,7 @@
     "extinction": 0.04,
     "ambient_scale": 1.0,
     "steps": 72,
+    "light_far_taps": 1,
     "light_first_m": 25.0,
     "light_far_m": 1500.0,
     "max_distance_m": 90000.0,
@@ -244,7 +245,8 @@
       "phase_g_fwd": 0.8,
       "phase_g_back": -0.3,
       "phase_back_mix": 0.3,
-      "ambient_cover": 0.0
+      "ambient_cover": 0.0,
+      "ambient_density_cap": 0.0
     },
     "edge_lod": {
       "enabled": false,

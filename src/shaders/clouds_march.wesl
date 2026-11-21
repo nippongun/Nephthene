@@ -207,9 +207,15 @@ fn body_light(p: vec3<f32>, r: f32, xz: vec2<f32>, alt: f32, l: vec3<f32>, color
     var start = 0.0;
     for (var j = 0u; j < 6u; j++) {
         let len = select(u.light_first * f32(1u << j), u.light_far, j == 5u);
-        let q = l * (start + len * (0.25 + 0.5 * jit));
-        let a = alt + q.y;
-        od += density(xz + q.xz, a, (a - (rb - atmosphere.inner_radius)) / (rt - rb), false, u.light_mean_erode != 0u) * len;
+        // clouds.light_far_taps: the far segment takes this many taps, stratified over it, each in the middle half of its own share (1 = the one tap).
+        let tp = select(1u, max(u.light_far_taps, 1u), j == 5u);
+        var dsum = 0.0;
+        for (var m = 0u; m < tp; m++) {
+            let q = l * (start + len * (f32(m) + 0.25 + 0.5 * jit) / f32(tp));
+            let a = alt + q.y;
+            dsum += density(xz + q.xz, a, (a - (rb - atmosphere.inner_radius)) / (rt - rb), false, u.light_mean_erode != 0u);
+        }
+        od += dsum / f32(tp) * len;
         start += len;
     }
     od *= u.extinction;
@@ -421,8 +427,10 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
                     // the ground's light after the whole column (the ground lies in the cloud's shadow): od_col, the same transmission.
                     // The sky/ground weight then runs over the cloud's own profile, not the whole layer (a thin type tops out at a fraction of it).
                     let ptop = profile_top(d2.z);
-                    let od_up = u.extinction * base * max(ptop - saturate(h), 0.0) * (rt - rb);
-                    let od_col = u.extinction * base * ptop * (rt - rb);
+                    // ambient_density_cap > 0: the density of the cloud above and below is the un-eroded one capped at it (see config).
+                    let rho = select(base, min(base, u.ambient_density_cap), u.ambient_density_cap > 0.0);
+                    let od_up = u.extinction * rho * max(ptop - saturate(h), 0.0) * (rt - rb);
+                    let od_col = u.extinction * rho * ptop * (rt - rb);
                     let l_sky = l_top / (1.0 + u.ambient_cover * od_up);
                     let l_gb = l_gnd / (1.0 + u.ambient_cover * od_col);
                     let hw = select(saturate(h), saturate(h / max(ptop, 1e-4)), u.ambient_cover > 0.0); // ponytail: floor against a zero profile top; any value under the smallest real top works
@@ -431,7 +439,8 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
                         // Ambient occlusion (clouds.look.ambient_occlusion): the sky's light crosses the cloud above the sample, the
                         // ground's the cloud below it, each taken as dense as the sample itself (Hillaire 2016), up to the type's
                         // profile top and down to the layer's base.
-                        let k = u.amb_occ * sigma * (rt - rb);
+                        // ambient_density_cap > 0: the capped un-eroded density, not the eroded sample, which jumps inside a step.
+                        let k = u.amb_occ * select(sigma, u.extinction * rho, u.ambient_density_cap > 0.0) * (rt - rb);
                         let hs = hw;
                         sa = 0.5 * (l_gb * (1.0 - hs) * exp(-k * hs) + l_sky * hs * exp(-k * max(profile_top(d2.z) - hs, 0.0))) * u.ambient_scale;
                     }
