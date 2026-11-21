@@ -451,13 +451,17 @@ pub struct CloudLook {
     /// occlusion reads the density before the detail erosion, capped at this value (the occlusion of a dense body saturates anyway, and
     /// the cap bounds how fast it can change between samples). 0 = off, the eroded density as before. Untuned; the default keeps the look before.
     pub ambient_density_cap: f32,
+    /// Scale on the aerial in-scatter the march adds in front of a cloud sample (not on the air's transmittance). A look knob for hosts
+    /// whose cloud bases should read neutral grey rather than navy: the 1.5-2 km of air before a base lends it about a third of its
+    /// light, blue. Physically that air is there. 1 = the in-scatter as before. Untuned; the default keeps the look before.
+    pub air_scale: f32,
 }
 impl Default for CloudLook {
     fn default() -> Self {
         CloudLook { cov_boost: 1.5, tower_vsq: 0.3, tower_billow: 0.5, background_blend: 0.05, vary_tile_mul: 2.3,
                     horizon_step_boost: 3.0, horizon_step_y: 0.5, cheap_empty_steps: 6, ambient_occlusion: 0.0,
                     ms_octaves: 3, ms_a: 0.5, ms_b: 0.5, ms_c: 0.5, ms_fill: 0.0, ms_k: 0.11, edge_gain: 1.0, density_top: 1.0,
-                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0, ambient_density_cap: 0.0 }
+                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0, ambient_density_cap: 0.0, air_scale: 1.0 }
     }
 }
 

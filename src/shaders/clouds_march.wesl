@@ -502,7 +502,9 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     let t_air = air_segment(rc, mu, tc, u.air_guard);
     let t_inf = sample_transmittance_lut(rc, mu);
     let s_sky = sample_sky_view_lut(rc, direction_world_to_atmosphere(d));
-    let s_air = min(s_sky * (vec3(1.0) - t_air) / max(vec3(1.0) - t_inf, vec3(1e-4)), s_sky);
+    // clouds.look.air_scale scales the in-scatter only, never t_air: a look knob for hosts whose cloud bases should read neutral grey
+    // rather than navy. Physically that air is there, and it still dims what is behind it.
+    let s_air = min(s_sky * (vec3(1.0) - t_air) / max(vec3(1.0) - t_inf, vec3(1e-4)), s_sky) * u.air_scale;
 
     var rgb = lum * t_air * view.exposure;
     if u.debug != 0u {

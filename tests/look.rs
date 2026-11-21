@@ -14,6 +14,7 @@
 //! G60: `clouds.look.ambient_density_cap` takes the ripple bands out of cloud bases: the 3-30 px band of the default march lies closer to the converged march's, by more than the jitter-pattern spread.
 //! G61: `clouds.light_far_taps` takes the speckle out of the sun-side gap: the jitter noise of the light march's far segment halves, beyond the pattern spread.
 //! G62: `clouds.opaque_alpha` keeps the sun disc from showing through opaque cloud: no saturated pixel where the sun sits behind cloud, and nothing else moves by more than the 1% of white it hides.
+//! G63: `clouds.look.air_scale` takes the navy out of cloud bases: the darkest 5% of opaque cloud is less blue (blue minus red) with the aerial in-scatter halved, by more than the jitter-pattern spread.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -617,4 +618,63 @@ fn g62_opaque_alpha_hides_the_sun_disc() {
     if d_on > G62_LEVELS { f.push(format!("the knob moved the picture by {d_on} levels")); }
     if d_wide <= G62_LEVELS { f.push(format!("red arm 0.9 moved it by {d_wide} <= {G62_LEVELS}: the comparison cannot see a bigger change")); }
     finish("G62", f);
+}
+
+/// G63: navy bases. Preset D of docs/plans/cloud_look_2.md (exact list, storms, ground fog and rays off), pose sky_up 12 h, coverage 0.7,
+/// 960x540. The aerial in-scatter of the 1.5-2 km of air in front of a base is blue and lends it about a third of its light; scaling
+/// it (`clouds.look.air_scale`, in-scatter only, not the air's transmittance) must make the darkest bases less blue.
+/// Metric: over opaque cloud (alpha probe > 0.95 of full, same mask for every arm: the knob does not touch the alpha), the darkest 5% by
+/// luma of each arm, mean blue minus red in 8-bit levels. Floor: the same metric at air_scale 1 over three jitter patterns
+/// (`resolve.jitter_step`); the reduction (1.0 minus 0.5, same pattern) must exceed three times that spread, a stated margin over
+/// the pattern noise. Reason for the direction: less blue in-scatter means less blue light. Red arm: air_scale 1.0 as the "on" arm (the
+/// reduction is 0 and must fail the budget). Also reported: luma and RGB of the darkest 5% at 1.0, 0.5 and 0.
+const G63_PRESET: [&str; 22] = ["clouds.light_gain=8", "clouds.ambient_scale=0.3", "clouds.look.ambient_occlusion=0.15", "clouds.shoulder=4", "clouds.shoulder_limit=8",
+    "clouds.look.ms_fill=0.5", "clouds.look.ms_k=0.6", "clouds.look.edge_gain=1.5", "clouds.look.density_top=1.2", "clouds.look.base_erode=0.35",
+    "clouds.look.ambient_cover=0.15", "clouds.look.phase_g_fwd=0.9", "clouds.look.phase_back_mix=0.2", "clouds.steps=144", "clouds.light_far_taps=8",
+    "clouds.light_mean_erode=true", "clouds.look.ambient_density_cap=0.25", "clouds.opaque_alpha=0.99", "clouds.coverage_override=0.7",
+    "storms.enabled=false", "ground_fog.enabled=false", "rays.enabled=false"];
+
+fn shot63(label: &str, step: &str, sets: &[&str]) -> RgbImage {
+    let st = format!("resolve.jitter_step={step}");
+    let mut a = vec!["--hour", "12.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", &st];
+    for s in G63_PRESET.iter().chain(sets) { a.extend(["--set", *s]); }
+    read(&shoot(label, "sky_up", &a), "sky_up")
+}
+
+/// (luma, [r, g, b]) means of the darkest 5% of the masked pixels.
+fn darkest5(im: &RgbImage, mask: &[bool]) -> (f32, [f32; 3]) {
+    let mut v: Vec<(f32, [u8; 3])> = im.pixels().zip(mask).filter(|(_, m)| **m).map(|(p, _)| (luma(p), [p[0], p[1], p[2]])).collect();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let k = (v.len() / 20).max(1);
+    let m = |c: usize| mean(&v[..k].iter().map(|p| p.1[c] as f32).collect::<Vec<_>>());
+    (mean(&v[..k].iter().map(|p| p.0).collect::<Vec<_>>()), [m(0), m(1), m(2)])
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g63_air_scale_takes_the_navy_out_of_bases() {
+    let alpha = shot63("g63_alpha", G58_STEPS[0], &["clouds.debug_view=4"]);
+    let full = full_of(&alpha);
+    let mask: Vec<bool> = alpha.pixels().map(|p| p[0] as f32 / full > 0.95).collect();
+    let n = mask.iter().filter(|b| **b).count();
+    let by = |c: &[f32; 3]| c[2] - c[0];
+    let (mut one, mut half, mut zero) = (vec![], vec![], vec![]);
+    for (i, st) in G58_STEPS.iter().enumerate() {
+        one.push(darkest5(&shot63(&format!("g63_one{i}"), st, &[]), &mask));
+        if i == 0 {
+            half.push(darkest5(&shot63("g63_half", st, &["clouds.look.air_scale=0.5"]), &mask));
+            zero.push(darkest5(&shot63("g63_zero", st, &["clouds.look.air_scale=0"]), &mask));
+        }
+    }
+    let blues: Vec<f32> = one.iter().map(|d| by(&d.1)).collect();
+    let spread = blues.iter().cloned().fold(f32::MIN, f32::max) - blues.iter().cloned().fold(f32::MAX, f32::min);
+    let green = by(&one[0].1) - by(&half[0].1);
+    let red = by(&one[0].1) - by(&one[1].1);
+    println!("G63 darkest 5% of {n} opaque px (luma, RGB): air_scale 1.0 {:.1} {:.1?}, 0.5 {:.1} {:.1?}, 0 {:.1} {:.1?}", one[0].0, one[0].1, half[0].0, half[0].1, zero[0].0, zero[0].1);
+    println!("G63 blue minus red: 1.0 over 3 patterns {blues:.2?} (floor = spread {spread:.2}), 0.5 {:.2}, 0 {:.2}; reduction at 0.5 {green:.2} (budget > 3 x spread = {:.2}), red arm (1.0 as the on arm, another pattern) {red:.2}", by(&half[0].1), by(&zero[0].1), 3.0 * spread);
+    let mut f = vec![];
+    if n < 5000 { f.push(format!("too little opaque cloud to measure: {n} px")); }
+    if green <= 3.0 * spread { f.push(format!("air_scale 0.5 is not less blue beyond the pattern spread: {green:.2} <= {:.2}", 3.0 * spread)); }
+    if red.abs() > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.2}; the gate cannot fail")); }
+    finish("G63", f);
 }

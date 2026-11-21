@@ -247,7 +247,8 @@
       "phase_g_back": -0.3,
       "phase_back_mix": 0.3,
       "ambient_cover": 0.0,
-      "ambient_density_cap": 0.0
+      "ambient_density_cap": 0.0,
+      "air_scale": 1.0
     },
     "edge_lod": {
       "enabled": false,

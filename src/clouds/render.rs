@@ -121,6 +121,8 @@ pub struct CloudGpu {
     pub light_far_taps: u32,
     /// clouds.opaque_alpha: the composite takes a resolved opacity at or above this as 1 (1 = only exactly 1). See clouds_composite.wesl.
     pub opaque_alpha: f32,
+    /// clouds.look.air_scale: scale on the aerial in-scatter added in front of a cloud sample (1 = as before). See clouds_march.wesl.
+    pub air_scale: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
