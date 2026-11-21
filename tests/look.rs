@@ -7,6 +7,9 @@
 //! pixel under that erosion (G47's check with the erosion on).
 //! G53: `clouds.light_mean_erode` lets the sun reach an eroded cloud edge: edges near the sun are clearly brighter than edges away from it.
 //! G54: `clouds.look.ambient_cover` darkens the sky light under thick cloud: opaque cloud gets darker and not bluer.
+//! G55: `clouds.look.density_top` hardens the edge: the soft-edge share of the alpha probe falls.
+//! G56: `clouds.look.base_rise` / `top_fade` shape the profile: a wide rise makes the base translucent, a late fade keeps the top opaque.
+//! G57: `clouds.look.phase_g_fwd` / `phase_g_back` / `phase_back_mix` steer light: edge brightness near the sun over far from it.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -247,4 +250,124 @@ fn g54_ambient_cover_greys_thick_bases() {
     if floor >= l_off - l_on { f.push(format!("noise floor {floor:.3} not under the change {:.2}: the gate cannot tell", l_off - l_on)); }
     if br_on > br_off { f.push(format!("bluer: blue-red {br_on:.2} > {br_off:.2}")); }
     finish("G54", f);
+}
+
+/// Pose `sky_west`, 16 h, rays off: the direct-light probe luma (`debug_view` 2) median at edge pixels (alpha 0.2-0.8 of `full`, from the
+/// alpha probe `alpha`) 6-10 deg from the sun over those 20-30 deg from it; the same classes as G53.
+fn edge_ratio(alpha: &RgbImage, full: f32, ims: &[&RgbImage]) -> Vec<f32> {
+    let (iw, ih) = (alpha.width() as f32, alpha.height() as f32);
+    let sun = { let (el, az) = w::sun(&w::Clock::default(), 16.0); w::dir(el, az) };
+    let (mut near, mut far) = (vec![], vec![]);
+    for (x, y, a) in alpha.enumerate_pixels() {
+        let a = a[0] as f32 / full;
+        if !(0.2..=0.8).contains(&a) { continue; }
+        let ang = west_ray(x as f32 + 0.5, y as f32 + 0.5, (iw, ih)).dot(sun).clamp(-1.0, 1.0).acos().to_degrees();
+        if (6.0..=10.0).contains(&ang) { near.push((x, y)); } else if (20.0..=30.0).contains(&ang) { far.push((x, y)); }
+    }
+    println!("edge pixels near the sun {}, far {}", near.len(), far.len());
+    assert!(near.len() > 100 && far.len() > 100, "pose classes too small");
+    let at = |im: &RgbImage, px: &[(u32, u32)]| median(px.iter().map(|&(x, y)| luma(im.get_pixel(x, y))).collect());
+    ims.iter().map(|im| at(im, &near) / at(im, &far).max(1e-6)).collect()
+}
+
+/// Edge direct light near the sun over far from it, with `light_mean_erode` on in every arm (reason: with it off the light march
+/// extinguishes the sun before the lobe matters, bugs.md 2026-11-13: the lobe even reads inverted, so only an arm where light arrives
+/// measures the phase). Budgets, each against the defaults' ratio: a stronger forward lobe (`phase_g_fwd` 0.95 against 0.8) raises it by
+/// at least a fifth; an all-back-lobe phase (`phase_back_mix` 1) lowers it to at most four fifths; and a sharper back lobe on top of that
+/// (`phase_g_back` -0.95 against -0.3) moves it by at least a twentieth (G57_SHARP) either way (measured: up, since a narrower lobe leaves the sun's
+/// side even darker at both rings and the far ring loses more; the knob's job is to move the back lobe, not a direction). A fifth is the
+/// least a rim reads as brighter (G53 asks 1.5x for a rim); a twentieth is five times the 8-bit step of a median luma near 100.
+const G57_FWD: f32 = 1.2;
+const G57_BACK: f32 = 0.8;
+const G57_SHARP: f32 = 0.05;
+
+/// Pose sky_west, 16 h, as G53: alpha probe once, then the direct-light probe (`debug_view` 2) per arm. Red arm: the defaults, which is
+/// each budget's own reference (ratio 1) and so fails all three by construction; it must have edge near and far to measure. Noise floor:
+/// the defaults shot twice.
+#[test]
+#[ignore = "manual gate"]
+fn g57_phase_lobes_steer_light_toward_the_sun() {
+    let pose = "sky_west";
+    let alpha = shot("g57_alpha", pose, &["clouds.debug_view=4", "rays.enabled=false"]);
+    let full = full_of(&alpha);
+    let arm = |label: &str, extra: &[&str]| {
+        let mut v = vec!["clouds.debug_view=2", "rays.enabled=false", "clouds.light_mean_erode=true"];
+        v.extend(extra);
+        shot(label, pose, &v)
+    };
+    let (red, red2) = (arm("g57_red", &[]), arm("g57_red2", &[]));
+    let fwd = arm("g57_fwd", &["clouds.look.phase_g_fwd=0.95"]);
+    let back = arm("g57_back", &["clouds.look.phase_back_mix=1"]);
+    let sharp = arm("g57_sharp", &["clouds.look.phase_back_mix=1", "clouds.look.phase_g_back=-0.95"]);
+    let r = edge_ratio(&alpha, full, &[&red, &red2, &fwd, &back, &sharp]);
+    let (red, floor, fwd, back, sharp) = (r[0], (r[0] - r[1]).abs(), r[2], r[3], r[4]);
+    println!("G57 edge direct light near/far sun: defaults {red:.3} (repeat {:.3}, noise floor {floor:.3}); phase_g_fwd 0.95 {fwd:.3} (budget >= {:.3}); phase_back_mix 1 {back:.3} (budget <= {:.3}); + phase_g_back -0.95 {sharp:.3} (budget: moves it >= {:.3} either way)", r[1], G57_FWD * red, G57_BACK * red, G57_SHARP * back);
+    let mut f = vec![];
+    if fwd < G57_FWD * red { f.push(format!("forward lobe does not brighten toward the sun: {fwd:.3} < {:.3}", G57_FWD * red)); }
+    if back > G57_BACK * red { f.push(format!("back lobe does not dim toward the sun: {back:.3} > {:.3}", G57_BACK * red)); }
+    if (sharp - back).abs() < G57_SHARP * back { f.push(format!("phase_g_back moves nothing: {sharp:.3} vs {back:.3}")); }
+    if floor >= 0.1 * (fwd - red) { f.push(format!("noise floor {floor:.3} not under a tenth of the forward change {:.3}", fwd - red)); }
+    finish("G57", f);
+}
+
+/// Share of the frame strictly between 10% and 90% of `full` (G49's soft edge), and the share at or above 90% (opaque body).
+fn shares(im: &RgbImage, full: f32) -> (f32, f32) {
+    let n = (im.width() * im.height()) as f32;
+    let soft = im.pixels().filter(|p| (p[0] as f32) > 0.1 * full && (p[0] as f32) < 0.9 * full).count() as f32 / n;
+    let solid = im.pixels().filter(|p| p[0] as f32 >= 0.9 * full).count() as f32 / n;
+    (soft, solid)
+}
+
+/// Soft-edge share with `density_top` 3 at most 0.8 x the defaults'. Reason: G49's: a fifth fewer soft pixels is the least that reads
+/// as a crisper outline. The knob makes the density rise toward the top of the profile, so the column fills with opacity sooner past the
+/// edge and the edge ramp (seen from below, the cloud's whole depth along the view) narrows.
+const G55_SOFT: f32 = 0.8;
+
+/// Pose `sky_up`, alpha probe, full taken from the defaults' frame for every arm. Red arm: the defaults (`density_top` 1), the reference
+/// itself (ratio 1, over the budget by construction). Noise floor: the defaults shot twice; it must be under a tenth of the change.
+#[test]
+#[ignore = "manual gate"]
+fn g55_density_top_hardens_the_edge() {
+    let red_im = shot("g55_red", "sky_up", &["clouds.debug_view=4"]);
+    let red2_im = shot("g55_red2", "sky_up", &["clouds.debug_view=4"]);
+    let on_im = shot("g55_on", "sky_up", &["clouds.debug_view=4", "clouds.look.density_top=3"]);
+    let full = full_of(&red_im);
+    let (on, red, red2) = (shares(&on_im, full).0, shares(&red_im, full).0, shares(&red2_im, full).0);
+    let floor = (red - red2).abs();
+    println!("G55 soft-edge share: density_top 3 {on:.4}, red arm (defaults) {red:.4}, repeated {red2:.4} (noise floor {floor:.4}), budget <= {G55_SOFT} x red = {:.4}", G55_SOFT * red);
+    let mut f = vec![];
+    if red <= 0.0 { f.push("no soft edge in the red arm".into()); }
+    if on > G55_SOFT * red { f.push(format!("edge not harder: {on:.4} > {:.4}", G55_SOFT * red)); }
+    if floor >= 0.1 * (red - on) { f.push(format!("noise floor {floor:.4} not under a tenth of the change {:.4}", red - on)); }
+    finish("G55", f);
+}
+
+/// Opaque share (alpha at or above 90% of full) with `base_rise` [0.3, 0.3] at most 0.9 x the defaults'; with `top_fade` [0.95, 0.95] at
+/// least 1.2 x. Reason: the defaults' rise is 3-7% of the layer's depth, so the base is a line; 0.3 makes the underside a translucent
+/// ramp a tenth of the layer deep or more, and a tenth of the opaque cloud turning translucent is the least that reads as a soft base.
+/// The fade starts at 75% (stratus) or 25% (cumulus) of the profile; at 0.95 it starts almost at the top, so the cloud keeps its full
+/// density higher and a fifth more of the sky reads opaque.
+const G56_BASE: f32 = 0.9;
+const G56_TOP: f32 = 1.2;
+
+/// Pose `sky_up`, alpha probe, full from the defaults' frame. Red arm: the defaults, each budget's own reference (ratio 1) so both fail
+/// by construction. Noise floor: the defaults twice, under a tenth of the smaller change.
+#[test]
+#[ignore = "manual gate"]
+fn g56_base_rise_and_top_fade_shape_the_profile() {
+    let red_im = shot("g56_red", "sky_up", &["clouds.debug_view=4"]);
+    let red2_im = shot("g56_red2", "sky_up", &["clouds.debug_view=4"]);
+    let base_im = shot("g56_base", "sky_up", &["clouds.debug_view=4", "clouds.look.base_rise=[0.3,0.3]"]);
+    let top_im = shot("g56_top", "sky_up", &["clouds.debug_view=4", "clouds.look.top_fade=[0.95,0.95]"]);
+    let full = full_of(&red_im);
+    let (red, red2, base, top) = (shares(&red_im, full).1, shares(&red2_im, full).1, shares(&base_im, full).1, shares(&top_im, full).1);
+    let floor = (red - red2).abs();
+    println!("G56 opaque share: base_rise 0.3 {base:.4} (budget <= {:.4}), top_fade 0.95 {top:.4} (budget >= {:.4}), red arm (defaults) {red:.4}, repeated {red2:.4} (noise floor {floor:.4})", G56_BASE * red, G56_TOP * red);
+    let mut f = vec![];
+    if red <= 0.0 { f.push("no opaque cloud in the red arm".into()); }
+    if base > G56_BASE * red { f.push(format!("base not softer: {base:.4} > {:.4}", G56_BASE * red)); }
+    if top < G56_TOP * red { f.push(format!("top not fuller: {top:.4} < {:.4}", G56_TOP * red)); }
+    let small = (red - base).min(top - red);
+    if floor >= 0.1 * small { f.push(format!("noise floor {floor:.4} not under a tenth of the smaller change {small:.4}")); }
+    finish("G56", f);
 }
