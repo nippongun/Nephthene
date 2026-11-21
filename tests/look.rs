@@ -15,6 +15,8 @@
 //! G61: `clouds.light_far_taps` takes the speckle out of the sun-side gap: the jitter noise of the light march's far segment halves, beyond the pattern spread.
 //! G62: `clouds.opaque_alpha` keeps the sun disc from showing through opaque cloud: no saturated pixel where the sun sits behind cloud, and nothing else moves by more than the 1% of white it hides.
 //! G63: `clouds.look.air_scale` takes the navy out of cloud bases: the darkest 5% of opaque cloud is less blue (blue minus red) with the aerial in-scatter halved, by more than the jitter-pattern spread.
+//! G64: `clouds.noise.mips` calms the far band: the frame-to-frame change 0-10 deg above the horizon under a turning camera is lower with mips, by more than the jitter-pattern spread.
+//! G65: `clouds.noise.mips` takes the stipple out of far opaque cloud: the high-pass std of opaque cloud beyond 10 km (depth probe) is lower with mips, by more than the jitter-pattern spread.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -681,4 +683,106 @@ fn g63_air_scale_takes_the_navy_out_of_bases() {
     if green <= 3.0 * spread { f.push(format!("air_scale 0.5 is not less blue beyond the pattern spread: {green:.2} <= {:.2}", 3.0 * spread)); }
     if red.abs() > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.2}; the gate cannot fail")); }
     finish("G63", f);
+}
+
+/// Pose sky_east's geometry (examples/poses.json): camera 1.7 m up, looking at (2000, 150, -500) from (-150, 1.7, 1.8), vertical fov 75 deg.
+/// The row of elevation `e` (deg) in a frame of height `h`: a pinhole camera pitched up by the look-at's elevation.
+fn east_row(e: f32, h: u32) -> i32 {
+    let pitch = ((150.0f32 - 1.7) / ((2000.0f32 + 150.0).hypot(-500.0 - 1.8))).atan();
+    let half = (75.0f32.to_radians() / 2.0).tan();
+    (h as f32 / 2.0 * (1.0 - (e.to_radians() - pitch).tan() / half)).round() as i32
+}
+
+/// G64: frame-to-frame change in the far band. Pose sky_east 16 h, defaults at coverage 0.5 (storms, ground fog, rays off), settled 100
+/// frames, then the camera yaws 0.1 deg per frame (`--turn 6,60`) and 12 frames one apart are shot. The band is the rows from the horizon
+/// (0 deg) to 10 deg above it. Metric: mean |luma change| between consecutive frames over the band. Both arms see the same motion, so the
+/// difference is what the noise lookup adds. Floor: the metric at three jitter patterns (`resolve.jitter_step`) of the off arm. Budget:
+/// the reduction (off minus on, same pattern) must exceed three times that spread, a stated margin over the pattern noise.
+/// Caveat: a lookup that averages the fine detail also lowers the change that real motion makes of it; the metric cannot split the two.
+/// Red arm: `noise.mips` false as the "on" arm on another pattern (the reduction is only the pattern noise and must fail the budget).
+fn flicker64(label: &str, step: &str, sets: &[&str]) -> f32 {
+    let st = format!("resolve.jitter_step={step}");
+    let mut a = vec!["--hour", "16.0", "--size", "960x540", "--timeout", "900", "--settle", "100", "--turn", "6,60", "--seq", "12,1", "--set", "clouds.coverage_override=0.5",
+        "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false", "--set", &st];
+    for s in sets { a.extend(["--set", *s]); }
+    let fr = seq(label, "sky_east", 12, &a);
+    let (y0, y1) = (east_row(10.0, 540) as u32, east_row(0.0, 540) as u32);
+    let band = |im: &RgbImage| -> Vec<f32> { (y0..y1).flat_map(|y| (0..im.width()).map(move |x| (x, y))).map(|(x, y)| luma(im.get_pixel(x, y))).collect() };
+    let b: Vec<Vec<f32>> = fr.iter().map(band).collect();
+    mean(&b.windows(2).map(|p| mean(&p[0].iter().zip(&p[1]).map(|(x, y)| (x - y).abs()).collect::<Vec<_>>())).collect::<Vec<_>>())
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g64_noise_mips_calm_the_far_band() {
+    let off: Vec<f32> = G58_STEPS.iter().enumerate().map(|(i, st)| flicker64(&format!("g64_off{i}"), st, &[])).collect();
+    let on: Vec<f32> = G58_STEPS.iter().enumerate().map(|(i, st)| flicker64(&format!("g64_on{i}"), st, &["clouds.noise.mips=true"])).collect();
+    let range = |v: &[f32]| (v.iter().cloned().fold(f32::MAX, f32::min), v.iter().cloned().fold(f32::MIN, f32::max));
+    let ((o0, o1), (n0, n1)) = (range(&off), range(&on));
+    let spread = o1 - o0;
+    let green = mean(&off) - mean(&on);
+    let red = off[0] - off[1];
+    println!("G64 mean |luma change| per frame in the 0-10 deg band (rows {}..{}): mips off {off:.4?} (floor = spread {spread:.4}), mips on {on:.4?} (spread {:.4}); reduction {green:.4} ({:.1}%), budget > 3 x spread = {:.4}; red arm (off as the on arm, another pattern) {red:.4}", east_row(10.0, 540), east_row(0.0, 540), n1 - n0, 100.0 * green / mean(&off), 3.0 * spread);
+    let mut f = vec![];
+    if mean(&off) <= 0.0 { f.push("no change in the band to measure".into()); }
+    if green <= 3.0 * spread { f.push(format!("mips do not calm the far band beyond the pattern spread: {green:.4} <= {:.4}", 3.0 * spread)); }
+    if red.abs() > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.4}; the gate cannot fail")); }
+    finish("G64", f);
+}
+
+/// G65: stipple in far opaque cloud. Preset D of docs/plans/cloud_look_2.md (G63's list) at coverage 0.4, pose sky_east 16 h, 960x540,
+/// settled 200 frames. Mask: opaque (alpha probe above 0.95 of full) and farther than 10 km by the depth probe (`debug_view` 5), eroded
+/// 3 px so the silhouette is not counted. The probe is tonemapped, so its level for 10 km is read off the frame: the median level of the
+/// opaque pixels on the rows whose ray meets the layer's base (`clouds.bottom_m` 1500 m) at 10 km (elevation asin((1500 - 1.7) / 10000)),
+/// plus or minus one row; farther pixels read higher. Metric: std of the luma's 5x5 high-pass (1-3 px band) over the mask. The knob
+/// changes the alpha a little, so the mask comes from the off arm's probes for both arms. Floor: the metric of the off arm at three jitter
+/// patterns; budget: off minus on must exceed three times that spread, a stated margin over the pattern noise. Red arm: `noise.mips` false
+/// as the "on" arm on another pattern. Reported: the same std over opaque cloud nearer than 10 km (not budgeted).
+fn shot65(label: &str, step: &str, sets: &[&str]) -> RgbImage {
+    let st = format!("resolve.jitter_step={step}");
+    let mut a = vec!["--hour", "16.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", &st];
+    for s in G63_PRESET.iter().filter(|s| !s.starts_with("clouds.coverage_override")).chain(&["clouds.coverage_override=0.4"]).chain(sets) { a.extend(["--set", *s]); }
+    read(&shoot(label, "sky_east", &a), "sky_east")
+}
+
+fn std_over(hp: &[f32], mask: &[bool]) -> f32 {
+    let v: Vec<f32> = hp.iter().zip(mask).filter(|(_, m)| **m).map(|(x, _)| *x).collect();
+    let m = mean(&v);
+    mean(&v.iter().map(|x| (x - m) * (x - m)).collect::<Vec<_>>()).sqrt()
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g65_noise_mips_take_the_stipple_out_of_far_cloud() {
+    let alpha = shot65("g65_alpha", G58_STEPS[0], &["clouds.debug_view=4"]);
+    let depth = shot65("g65_depth", G58_STEPS[0], &["clouds.debug_view=5"]);
+    let (w, h, full) = (alpha.width() as i32, alpha.height() as i32, full_of(&alpha));
+    let opaque = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && alpha.get_pixel(x as u32, y as u32)[0] as f32 / full > 0.95;
+    let e10 = (((1500.0f32 - 1.7) / 10000.0).asin()).to_degrees();
+    let r10 = east_row(e10, h as u32);
+    let mut at10: Vec<u8> = (r10 - 1..=r10 + 1).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| opaque(x, y)).map(|(x, y)| depth.get_pixel(x as u32, y as u32)[0]).collect();
+    at10.sort_unstable();
+    let l10 = at10.get(at10.len() / 2).copied().unwrap_or(255);
+    let cell = |x: i32, y: i32| (opaque(x, y), depth.get_pixel(x as u32, y as u32)[0] >= l10);
+    let eroded = |far: bool| -> Vec<bool> { (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| (-3..=3).all(|j| (-3..=3).all(|i| {
+        let (xx, yy) = (x + i, y + j);
+        xx >= 0 && yy >= 0 && xx < w && yy < h && { let (o, f) = cell(xx, yy); o && f == far }
+    }))).collect() };
+    let (far, near) = (eroded(true), eroded(false));
+    let n = far.iter().filter(|b| **b).count();
+    let run = |tag: &str, sets: &[&str]| -> Vec<(f32, f32)> {
+        G58_STEPS.iter().enumerate().map(|(i, st)| { let hp = high_pass_img(&shot65(&format!("g65_{tag}{i}"), st, sets)); (std_over(&hp, &far), std_over(&hp, &near)) }).collect()
+    };
+    let (off, on) = (run("off", &[]), run("on", &["clouds.noise.mips=true"]));
+    let (fo, fn_): (Vec<f32>, Vec<f32>) = (off.iter().map(|v| v.0).collect(), on.iter().map(|v| v.0).collect());
+    let spread = fo.iter().cloned().fold(f32::MIN, f32::max) - fo.iter().cloned().fold(f32::MAX, f32::min);
+    let green = mean(&fo) - mean(&fn_);
+    let red = fo[0] - fo[1];
+    println!("G65 far opaque cloud ({n} px beyond the depth probe's 10 km level {l10}, row {r10}): high-pass std mips off {fo:.3?} (floor = spread {spread:.3}), on {fn_:.3?}; reduction {green:.3} ({:.1}%), budget > 3 x spread = {:.3}; red arm (off as the on arm, another pattern) {red:.3}", 100.0 * green / mean(&fo), 3.0 * spread);
+    println!("G65 report: opaque cloud nearer than 10 km ({} px) high-pass std off {:.3}, on {:.3}", near.iter().filter(|b| **b).count(), mean(&off.iter().map(|v| v.1).collect::<Vec<_>>()), mean(&on.iter().map(|v| v.1).collect::<Vec<_>>()));
+    let mut f = vec![];
+    if n < 2000 { f.push(format!("too little far opaque cloud to measure: {n} px")); }
+    if green <= 3.0 * spread { f.push(format!("mips do not lower the far stipple beyond the pattern spread: {green:.3} <= {:.3}", 3.0 * spread)); }
+    if red.abs() > 3.0 * spread { f.push(format!("red arm passes the budget: {red:.3}; the gate cannot fail")); }
+    finish("G65", f);
 }

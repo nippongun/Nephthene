@@ -22,7 +22,9 @@ pub fn shoot(label: &str, pose: &str, args: &[&str]) -> PathBuf { shoot_log(labe
 pub fn shoot_log(label: &str, pose: &str, args: &[&str]) -> (PathBuf, String) {
     let dir = root().join("shots").join(label);
     let _ = std::fs::remove_dir_all(&dir);
-    let out = Command::new(example()).args(["--shot", pose, "--out"]).arg(&dir).args(args).env("CLAUDECODE", "1").output().expect("run the sky example");
+    // NEPHTHENE_EXTRA_SET="a.b=1;c.d=2": settings added to every shot of the run, to re-run a gate under one more switch (unset = none).
+    let extra: Vec<String> = std::env::var("NEPHTHENE_EXTRA_SET").unwrap_or_default().split(';').filter(|s| !s.is_empty()).flat_map(|s| ["--set".to_string(), s.to_string()]).collect();
+    let out = Command::new(example()).args(["--shot", pose, "--out"]).arg(&dir).args(args).args(&extra).env("CLAUDECODE", "1").output().expect("run the sky example");
     let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{label}: `--shot {pose}` exit {:?}\n{log}", out.status.code());
     (dir, log)

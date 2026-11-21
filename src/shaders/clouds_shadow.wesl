@@ -14,7 +14,7 @@ import super::clouds_common::{Clouds, Storms, density_at, map_sample, StormCell,
 @group(0) @binding(9) var oro_sampler: sampler;
 
 fn density(xz: vec2<f32>, alt: f32, h: f32, detail: bool) -> f32 {
-    return density_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, detail, true);
+    return density_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, detail, true, 0.0);
 }
 // Analytic sun optical depth through the storm cells (the march has the same functions, clouds_march.wesl).
 fn storm_od(p: vec3<f32>, dir: vec3<f32>, len: f32, steps: u32) -> f32 {

@@ -70,7 +70,7 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
         s_ds_min: sr.ds_min_m, s_near: sr.near_m, s_sun_len: sr.sun_len_m, s_col_len: sr.col_len_m,
         s_core_flare: cfg.storms.core_flare, s_anvil_wide: cfg.storms.anvil_wide, s_anvil_p: cfg.storms.anvil_p, s_shelf_ceil: cfg.storms.shelf_ceil,
         s_curtain_full: cfg.storms.fx.curtain_full, s_couple: cfg.storms.couple as u32 as f32,
-        air_guard: c.air_guard as u32,
+        air_guard: c.air_guard as u32, noise_mips: c.noise.mips as u32,
         storm_step_opacity: c.storm_step_opacity as u32, depth_nearest: c.depth_nearest as u32, skip_empty: c.skip_empty as u32, column_cover: c.column_cover as u32, light_mean_erode: c.light_mean_erode as u32,
         over_terrain: c.over_terrain as u32, g_min: Vec2::new(grid.min_x, grid.max_z), g_cell: grid.cell_m, g_w: grid.w, g_h: grid.h,
         ..default()
@@ -95,8 +95,8 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
         ground: images.add(crate::rain::ground_image(&grid)), storm: StormGpu::default(), flash: FlashGpu::default(),
         gpu, update_div: check_div(c.update_div), render_scale: c.render_scale, temporal_alpha: c.temporal_alpha,
         resolve: cfg.resolve.clone(), pass_timing: c.pass_timing, map_wrap: cfg.map.wrap,
-        base: images.add(noise_3d(n.base_res, &n.base_freqs, Some((n.base_perlin_cells, n.base_perlin_octaves)), n.worley_mix)),
-        detail: images.add(noise_3d(n.detail_res, &n.detail_freqs, None, n.worley_mix)),
+        base: images.add(noise_3d(n.base_res, &n.base_freqs, Some((n.base_perlin_cells, n.base_perlin_octaves)), n.worley_mix, n.mips)),
+        detail: images.add(noise_3d(n.detail_res, &n.detail_freqs, None, n.worley_mix, n.mips)),
         map: images.add(Image::new(Extent3d { width: map.width, height: map.height, depth_or_array_layers: 1 }, TextureDimension::D2,
             map.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)),
         oro: images.add(Image::new(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0, 0, 0, 255], TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)),
@@ -160,6 +160,7 @@ pub(crate) fn drive(
     m.gpu.light_far_taps = wx.cfg.clouds.light_far_taps;
     m.gpu.opaque_alpha = wx.cfg.clouds.opaque_alpha;
     m.gpu.air_scale = wx.cfg.clouds.look.air_scale;
+    m.gpu.lod_bias = wx.cfg.clouds.look.lod_bias;
     // The layer's base and top now (clouds.layer_cycle; clouds.bottom_m, clouds.top_m when it is off).
     (m.gpu.bottom, m.gpu.top) = (wx.cloud_layer[0], wx.cloud_layer[1]);
     // The clouds read the advected map (map.static_gpu, the test red arm, keeps the unshifted one).
@@ -201,7 +202,8 @@ pub(crate) fn drive(
 /// Tileable cloud noise, `n`^3 RGBA8 (Schneider 2015). With `perlin` = Some(f): R is the base shape, Perlin fbm at
 /// f cells per tile billowed by the Worley octaves, then rank-equalised to uniform 0..1 so that coverage c covers a
 /// fraction c of the sky; GBA are the inverted Worley octaves at `freqs`. Without: RGB are the Worley octaves, A = 1.
-fn noise_3d(n: u32, freqs: &[u32; 3], perlin: Option<(u32, u32)>, worley_mix: f32) -> Image {
+/// `mips`: the full box-filtered chain down to 1^3 (each level the mean of 2x2x2 of the one above, in f32, then quantised), else one level.
+fn noise_3d(n: u32, freqs: &[u32; 3], perlin: Option<(u32, u32)>, worley_mix: f32, mips: bool) -> Image {
     let mut px: Vec<[f32; 4]> = vec![[0.0; 4]; (n * n * n) as usize];
     // One z slice per task, split over the cores (128^3 base is 2M voxels).
     let per = (n * n) as usize;
@@ -231,8 +233,31 @@ fn noise_3d(n: u32, freqs: &[u32; 3], perlin: Option<(u32, u32)>, worley_mix: f3
         let last = (px.len() - 1) as f32;
         for (rank, i) in order.into_iter().enumerate() { px[i][0] = rank as f32 / last; }
     }
-    let data = px.iter().flat_map(|v| v.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).collect();
-    Image::new(Extent3d { width: n, height: n, depth_or_array_layers: n }, TextureDimension::D3, data, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)
+    let quant = |px: &[[f32; 4]]| -> Vec<u8> { px.iter().flat_map(|v| v.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).collect() };
+    let mut data = quant(&px);
+    let mut levels = 1;
+    if mips {
+        let (mut side, mut cur) = (n as usize, px);
+        while side > 1 {
+            let h = side / 2;
+            let mut next = vec![[0.0f32; 4]; h * h * h];
+            for (i, o) in next.iter_mut().enumerate() {
+                let (x, y, z) = (i % h, (i / h) % h, i / (h * h));
+                for k in 0..8 {
+                    let v = cur[(2 * x + (k & 1)) + side * ((2 * y + ((k >> 1) & 1)) + side * (2 * z + (k >> 2)))];
+                    for c in 0..4 { o[c] += v[c] * 0.125; }
+                }
+            }
+            data.extend(quant(&next));
+            (side, cur) = (h, next);
+            levels += 1;
+        }
+    }
+    // Not Image::new: its size check counts level 0 only.
+    let mut image = Image::new_uninit(Extent3d { width: n, height: n, depth_or_array_layers: n }, TextureDimension::D3, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    image
 }
 
 fn hash3(c: IVec3, salt: u32) -> Vec3 {
@@ -289,9 +314,22 @@ mod noise_tests {
     }
     #[test]
     fn noise_isotropic() {
-        let b = noise_3d(128, &[4, 8, 16], Some((4, 4)), 0.6);
-        let dt = noise_3d(32, &[2, 4, 8], None, 0.6);
+        let b = noise_3d(128, &[4, 8, 16], Some((4, 4)), 0.6, false);
+        let dt = noise_3d(32, &[2, 4, 8], None, 0.6, false);
         for ch in 0..4 { println!("base ch{ch} dx,dy,dz = {:?}", axis_diff(&b, 128, ch)); }
         for ch in 0..3 { println!("detail ch{ch} dx,dy,dz = {:?}", axis_diff(&dt, 32, ch)); }
+    }
+    /// The mip chain: 32 -> 1 is 6 levels, level 0 is the unmipped image's bytes, the data holds every level, and each level keeps the mean.
+    #[test]
+    fn mips_chain_keeps_level_zero_and_mean() {
+        let (flat, mipped) = (noise_3d(32, &[2, 4, 8], None, 0.6, false), noise_3d(32, &[2, 4, 8], None, 0.6, true));
+        assert_eq!(mipped.texture_descriptor.mip_level_count, 6);
+        assert_eq!(flat.texture_descriptor.mip_level_count, 1);
+        let (f, m) = (flat.data.as_ref().unwrap(), mipped.data.as_ref().unwrap());
+        assert_eq!(m.len(), (0..6).map(|l| 4 * (32usize >> l).pow(3)).sum::<usize>());
+        assert_eq!(&m[..f.len()], &f[..]);
+        let mean = |d: &[u8]| d.iter().step_by(4).map(|&b| b as f32).sum::<f32>() / (d.len() / 4) as f32;
+        let (l0, l1) = (mean(&m[..f.len()]), mean(&m[f.len()..f.len() + 4 * 16usize.pow(3)]));
+        assert!((l0 - l1).abs() < 0.6, "level 1 mean {l1} vs level 0 {l0}");
     }
 }

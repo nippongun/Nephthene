@@ -59,7 +59,7 @@ fn ground_h(xz: vec2<f32>) -> f32 {
 
 // clouds_march.wesl `density(.., detail = false)`.
 fn density(xz: vec2<f32>, alt: f32, h: f32) -> f32 {
-    return density_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, false, false);
+    return density_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, false, false, 0.0);
 }
 
 fn smooth01(lo: f32, hi: f32, x: f32) -> f32 { return smoothstep(lo, hi, x); }

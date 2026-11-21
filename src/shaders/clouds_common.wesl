@@ -165,6 +165,9 @@ struct Clouds {
     opaque_alpha: f32,
     // clouds.look.air_scale: scale on the aerial in-scatter in front of a cloud sample (1 = as before).
     air_scale: f32,
+    // clouds.noise.mips: 1 = the noise taps read the mip level of the sample's footprint (`tap_lod`); 0 = level 0. clouds.look.lod_bias is added to the level.
+    noise_mips: u32,
+    lod_bias: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).
@@ -247,20 +250,31 @@ fn air_segment(r: f32, mu: f32, t: f32, guard: u32) -> vec3<f32> {
     return exp(-od);
 }
 
+// Noise mip level (clouds.noise.mips) for a tap `fp` m across (the larger of the pixel's footprint and the step length at the sample's distance)
+// on a tile of `tile` m: log2(fp / voxel) + clouds.look.lod_bias, never below the finest level. 0.0 exactly when mips are off, so the tap is the old one.
+fn tap_lod(u: Clouds, tex: texture_3d<f32>, fp: f32, tile: f32) -> f32 {
+    if u.noise_mips == 0u { return 0.0; }
+    return max(log2(max(fp, 1e-3) * f32(textureDimensions(tex).x) / tile) + u.lod_bias, 0.0);
+}
+
 // Base shape 0..1 (uniform): the 128^3 Perlin-Worley tile sampled at two incommensurate scales, the second rotated 37 deg about
 // the vertical and offset, so no period shows. The mean of two uniforms is triangular; its CDF restores a uniform value, so a
 // threshold at 1 - c passes a fraction c of any one level (untuned rotation and offset). Of one level only: a column through the
 // layer crosses several unrelated cells of this 3D field, so thresholding each voxel covers far more than c of the sky (density_at).
 fn base_shape_at(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>) -> f32 {
-    return shape_cdf(base_a(u, base_tex, ns, p), base_b(u, base_tex, ns, p));
+    return shape_cdf(base_a(u, base_tex, ns, p, 0.0), base_b(u, base_tex, ns, p, 0.0));
+}
+// The same at the mip level of a tap `fp` m across (`tap_lod`). The storm cells keep the level-0 form above.
+fn base_shape_lod(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>, fp: f32) -> f32 {
+    return shape_cdf(base_a(u, base_tex, ns, p, tap_lod(u, base_tex, fp, u.base_tile)), base_b(u, base_tex, ns, p, tap_lod(u, base_tex, fp, u.base_tile2)));
 }
 // The two taps of base_shape_at and the CDF of their mean, apart so density2_at can stop after the first.
-fn base_a(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>) -> f32 {
-    return billow(u, textureSampleLevel(base_tex, ns, p / u.base_tile, 0.0));
+fn base_a(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>, lod: f32) -> f32 {
+    return billow(u, textureSampleLevel(base_tex, ns, p / u.base_tile, lod));
 }
-fn base_b(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>) -> f32 {
+fn base_b(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>, lod: f32) -> f32 {
     let q = vec3(0.7986 * p.x - 0.6018 * p.z, p.y, 0.6018 * p.x + 0.7986 * p.z) + vec3(3170.0, 910.0, 5230.0);
-    return billow(u, textureSampleLevel(base_tex, ns, q / u.base_tile2, 0.0));
+    return billow(u, textureSampleLevel(base_tex, ns, q / u.base_tile2, lod));
 }
 // Erosion of the base shape by its own Worley fbm, carving billows (Schneider 2015, clouds.look.base_erode). It only lowers the value,
 // so density2_at's skip_empty bound shape_cdf(a, 1.0) stays an upper bound. ponytail: the octave weights are the detail fbm's
@@ -310,7 +324,7 @@ fn profile_top(kind: f32) -> f32 { return mix(0.22, 1.0, kind); }
 // result, fewer taps): above or below the cloud type's profile (one map tap), and where the first base tap alone bounds the shape under
 // the coverage threshold. Not in tower mode, where the profile's height depends on the shape.
 fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>, ns: sampler, map_tex: texture_2d<f32>, ms: sampler,
-              oro_tex: texture_2d<f32>, os: sampler, xz: vec2<f32>, alt: f32, h_shell: f32, detail: bool, mean_erode: bool) -> vec3<f32> {
+              oro_tex: texture_2d<f32>, os: sampler, xz: vec2<f32>, alt: f32, h_shell: f32, detail: bool, mean_erode: bool, fp: f32) -> vec3<f32> {
     let m = map_sample(u, map_tex, ms, oro_tex, os, xz);
     let tower = u.tower_d.x > 0.0;
     let skip = u.skip_empty != 0u && !tower;
@@ -321,7 +335,7 @@ fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>
     var vary = 0.0;
     var kind = m.b;
     if u.type_var != 0.0 {
-        vary = textureSampleLevel(base_tex, ns, vary_uv, 0.0).r;
+        vary = textureSampleLevel(base_tex, ns, vary_uv, tap_lod(u, base_tex, fp, u.base_tile * u.vary_tile_mul)).r;
         kind = saturate(m.b + u.type_var * (2.0 * vary - 1.0));
     }
     var g = 0.0;
@@ -333,7 +347,7 @@ fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>
     var cov = select(min(m.r * u.cov_scale, 1.0), u.coverage_override, u.coverage_override >= 0.0);
     // Towers: the base shape sees a vertically squashed altitude (one coherent column per blob).
     var pb = select(p, vec3(p.x, u.bottom + (alt - u.bottom) * u.tower_vsq, p.z), tower);
-    if u.type_var == 0.0 { vary = textureSampleLevel(base_tex, ns, vary_uv, 0.0).r; }
+    if u.type_var == 0.0 { vary = textureSampleLevel(base_tex, ns, vary_uv, tap_lod(u, base_tex, fp, u.base_tile * u.vary_tile_mul)).r; }
     var cov_k = 1.0 + u.cov_var * (2.0 * vary - 1.0);
     if u.street > 0.0 {
         // Cloud streets: rows along the mean wind. The coverage swings across the wind (the same noise bends the rows), and the base
@@ -345,13 +359,13 @@ fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>
     }
     cov = saturate(cov * cov_k);
     let lo = 1.0 - min(cov * u.cov_boost, 1.0);
-    let a = base_a(u, base_tex, ns, pb);
+    let a = base_a(u, base_tex, ns, pb, tap_lod(u, base_tex, fp, u.base_tile));
     // The shape is the CDF of the mean of two taps: with the second at its maximum (1) the mean is 0.5 (a + 1), in the CDF's upper
     // half, so shape_cdf(a, 1) bounds the shape from above. Under the threshold already: no cloud whatever the second tap holds.
     if skip && shape_cdf(a, 1.0) * g <= lo { return vec3(0.0, 0.0, kind); }
-    let bs_col = shape_cdf(a, base_b(u, base_tex, ns, pb));
+    let bs_col = shape_cdf(a, base_b(u, base_tex, ns, pb, tap_lod(u, base_tex, fp, u.base_tile2)));
     var bs = bs_col;
-    if tower { bs = mix(bs_col, base_shape_at(u, base_tex, ns, p), u.tower_billow); }
+    if tower { bs = mix(bs_col, base_shape_lod(u, base_tex, ns, p, fp), u.tower_billow); }
     // Tier-2 towers (plan 5.1): the column's depth is the type's curve times sqrt(blob strength); the height fraction is relative to it.
     var h = h_shell;
     if tower {
@@ -369,7 +383,7 @@ fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>
     if u.column_cover != 0u && c > 0.0 {
         let soft = sin(kind * PI);
         let band = 0.5 * (mix(u.base_rise.x, u.base_rise.y, soft) + profile_top(kind) * mix(u.top_fade.x, u.top_fade.y, soft));
-        let level = base_shape_at(u, base_tex, ns, vec3(p.x, u.bottom + band * (u.top - u.bottom), p.z));
+        let level = base_shape_lod(u, base_tex, ns, vec3(p.x, u.bottom + band * (u.top - u.bottom), p.z), fp);
         if level <= lo { return vec3(0.0, 0.0, kind); }
         c = saturate(remap(min(bs, level + max(cov * u.cov_boost - 1.0, 0.0)) * g, lo, 1.0, 0.0, 1.0));
     }
@@ -381,9 +395,9 @@ fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>
     if detail && c > 0.0 {
         // Curl-like warp (untuned): a coarse Worley lookup displaces the detail lookup, so erosion swirls rather than tiles.
         let dp = p / u.detail_tile;
-        let cu = textureSampleLevel(detail_tex, ns, dp / 4.7, 0.0).gb - 0.5;
+        let cu = textureSampleLevel(detail_tex, ns, dp / 4.7, tap_lod(u, detail_tex, fp, u.detail_tile * 4.7)).gb - 0.5;
         let q = dp + vec3(cu.x, 0.35 * (cu.x - cu.y), cu.y) * (2.0 * u.curl / u.detail_tile);
-        let d = textureSampleLevel(detail_tex, ns, q, 0.0);
+        let d = textureSampleLevel(detail_tex, ns, q, tap_lod(u, detail_tex, fp, u.detail_tile));
         let dfbm = d.r * 0.625 + d.g * 0.25 + d.b * 0.125;
         // Wispy at the base, billowy at the top, with erosion growing with height (untuned).
         let wisp = mix(dfbm, 1.0 - dfbm, smoothstep(0.1, 0.6, h));
@@ -397,8 +411,8 @@ fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>
 }
 
 fn density_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>, ns: sampler, map_tex: texture_2d<f32>, ms: sampler,
-              oro_tex: texture_2d<f32>, os: sampler, xz: vec2<f32>, alt: f32, h_shell: f32, detail: bool, mean_erode: bool) -> f32 {
-    return density2_at(u, base_tex, detail_tex, ns, map_tex, ms, oro_tex, os, xz, alt, h_shell, detail, mean_erode).x;
+              oro_tex: texture_2d<f32>, os: sampler, xz: vec2<f32>, alt: f32, h_shell: f32, detail: bool, mean_erode: bool, fp: f32) -> f32 {
+    return density2_at(u, base_tex, detail_tex, ns, map_tex, ms, oro_tex, os, xz, alt, h_shell, detail, mean_erode, fp).x;
 }
 
 // ---- Storm cells. Their constants are uniform fields s_* (config storms.render). ----

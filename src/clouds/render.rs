@@ -123,6 +123,10 @@ pub struct CloudGpu {
     pub opaque_alpha: f32,
     /// clouds.look.air_scale: scale on the aerial in-scatter added in front of a cloud sample (1 = as before). See clouds_march.wesl.
     pub air_scale: f32,
+    /// clouds.noise.mips (1 = the noise taps read the mip level of the sample's footprint; 0 = level 0, as before). See clouds_common.wesl `tap_lod`.
+    pub noise_mips: u32,
+    /// clouds.look.lod_bias: added to that level.
+    pub lod_bias: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
@@ -332,7 +336,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
     });
     let sampler = |mode| device.create_sampler(&SamplerDescriptor {
         address_mode_u: mode, address_mode_v: mode, address_mode_w: mode,
-        mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..default()
+        mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, mipmap_filter: MipmapFilterMode::Linear, ..default()
     });
     if timing_on.0 && device.features().contains(WgpuFeatures::TIMESTAMP_QUERY) {
         let size = 14 * 8;
