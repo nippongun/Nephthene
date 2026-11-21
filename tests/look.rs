@@ -282,13 +282,12 @@ fn edge_ratio(alpha: &RgbImage, full: f32, ims: &[&RgbImage]) -> Vec<f32> {
 /// Edge direct light near the sun over far from it, with `light_mean_erode` on in every arm (reason: with it off the light march
 /// extinguishes the sun before the lobe matters, bugs.md 2026-11-13: the lobe even reads inverted, so only an arm where light arrives
 /// measures the phase). Budgets, each against the defaults' ratio: a stronger forward lobe (`phase_g_fwd` 0.95 against 0.8) raises it by
-/// at least a fifth; an all-back-lobe phase (`phase_back_mix` 1) lowers it to at most four fifths; and a sharper back lobe on top of that
-/// (`phase_g_back` -0.95 against -0.3) moves it by at least a twentieth (G57_SHARP) either way (measured: up, since a narrower lobe leaves the sun's
-/// side even darker at both rings and the far ring loses more; the knob's job is to move the back lobe, not a direction). A fifth is the
-/// least a rim reads as brighter (G53 asks 1.5x for a rim); a twentieth is five times the 8-bit step of a median luma near 100.
+/// at least a fifth; an all-back-lobe phase (`phase_back_mix` 1) lowers it to at most four fifths;. `phase_g_back` has no arm: with the all-back phase, a
+/// sharper back lobe (-0.95 against -0.3) changes single-scatter near/far (cos 0.99 / 0.91) by a factor of about 0.99, a 1% move of a
+/// weak lobe whose sign the multiple-scatter octaves and the light march can flip (the render read +10%), so no budget with a physical
+/// reason exists for it (docs/bugs.md). A fifth is the least a rim reads as brighter (G53 asks 1.5x for a rim).
 const G57_FWD: f32 = 1.2;
 const G57_BACK: f32 = 0.8;
-const G57_SHARP: f32 = 0.05;
 
 /// Pose sky_west, 16 h, as G53: alpha probe once, then the direct-light probe (`debug_view` 2) per arm. Red arm: the defaults, which is
 /// each budget's own reference (ratio 1) and so fails all three by construction; it must have edge near and far to measure. Noise floor:
@@ -307,14 +306,12 @@ fn g57_phase_lobes_steer_light_toward_the_sun() {
     let (red, red2) = (arm("g57_red", &[]), arm("g57_red2", &[]));
     let fwd = arm("g57_fwd", &["clouds.look.phase_g_fwd=0.95"]);
     let back = arm("g57_back", &["clouds.look.phase_back_mix=1"]);
-    let sharp = arm("g57_sharp", &["clouds.look.phase_back_mix=1", "clouds.look.phase_g_back=-0.95"]);
-    let r = edge_ratio(&alpha, full, &[&red, &red2, &fwd, &back, &sharp]);
-    let (red, floor, fwd, back, sharp) = (r[0], (r[0] - r[1]).abs(), r[2], r[3], r[4]);
-    println!("G57 edge direct light near/far sun: defaults {red:.3} (repeat {:.3}, noise floor {floor:.3}); phase_g_fwd 0.95 {fwd:.3} (budget >= {:.3}); phase_back_mix 1 {back:.3} (budget <= {:.3}); + phase_g_back -0.95 {sharp:.3} (budget: moves it >= {:.3} either way)", r[1], G57_FWD * red, G57_BACK * red, G57_SHARP * back);
+    let r = edge_ratio(&alpha, full, &[&red, &red2, &fwd, &back]);
+    let (red, floor, fwd, back) = (r[0], (r[0] - r[1]).abs(), r[2], r[3]);
+    println!("G57 edge direct light near/far sun: defaults {red:.3} (repeat {:.3}, noise floor {floor:.3}); phase_g_fwd 0.95 {fwd:.3} (budget >= {:.3}); phase_back_mix 1 {back:.3} (budget <= {:.3})", r[1], G57_FWD * red, G57_BACK * red);
     let mut f = vec![];
     if fwd < G57_FWD * red { f.push(format!("forward lobe does not brighten toward the sun: {fwd:.3} < {:.3}", G57_FWD * red)); }
     if back > G57_BACK * red { f.push(format!("back lobe does not dim toward the sun: {back:.3} > {:.3}", G57_BACK * red)); }
-    if (sharp - back).abs() < G57_SHARP * back { f.push(format!("phase_g_back moves nothing: {sharp:.3} vs {back:.3}")); }
     if floor >= 0.1 * (fwd - red) { f.push(format!("noise floor {floor:.3} not under a tenth of the forward change {:.3}", fwd - red)); }
     finish("G57", f);
 }
