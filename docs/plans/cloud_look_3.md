@@ -1,6 +1,6 @@
 # Cloud look sheet 3: preset E (depth look, untuned)
 
-Branch `clouds/overhaul`. No code changed: E is preset D plus this wave's knobs, as `--set` lists. **A candidate, untuned; no default changes.** The owner picks or edits.
+Branch `clouds/overhaul`. No code changed: E is preset D plus this sheet's knobs, as `--set` lists. **A candidate, untuned; no default changes.** The owner picks or edits.
 `light_detail_samples` is not on this branch (grep finds it only in `docs/research/clouds_quality.md`, as a planned knob), so E does not carry it. `noise.perlin_worley_remap` was removed after E's sheet was shot (docs/decisions.md): the sheet's numbers were measured with it on, and the list above no longer carries it.
 
 ## Preset E (exact `--set` list; storms, ground fog and rays off in every shot, as in sheet 2b)

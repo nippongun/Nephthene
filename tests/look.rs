@@ -537,7 +537,7 @@ fn g60_ambient_density_cap_removes_ripple_bands() {
 /// light march's far segment is one tap at a random place in the middle half of 1500 m; near a cloud edge it hits or misses, so the light
 /// is bimodal from pixel to pixel and the dozen visits a settled frame averages leave a speckled patch. The metric is G58's: the jitter
 /// noise, std(hp(a) - hp(b)) / sqrt 2 for two renders that differ only in `resolve.jitter_step` (the cloud itself cancels), over the window
-/// of the blotch (x 720-820, y 60-150 of 1600x900, the verifier's box). Three patterns give three pairs; their spread is the floor.
+/// of the blotch (x 720-820, y 60-150 of 1600x900). Three patterns give three pairs; their spread is the floor.
 /// It measures jitter noise only. The dark patch itself (a backlit thick core beside the gap) is the same at 2, 4, 8 and 32 taps: it is the
 /// light march's converged answer, not noise, and this gate says nothing about it (docs/bugs.md).
 const G61_PRESET: [&str; 15] = ["clouds.light_mean_erode=true", "clouds.light_gain=12", "clouds.ambient_scale=0.2", "clouds.look.ambient_occlusion=0.5",
@@ -561,7 +561,7 @@ fn noise61(tag: &str, sets: &[&str], mask: &[bool]) -> [f32; 3] {
 #[test]
 #[ignore = "manual gate"]
 fn g61_far_taps_calm_the_sun_side_speckle() {
-    // ponytail: the verifier's box for the blotch at 1600x900; a different pose or size needs another window.
+    // ponytail: the box of the blotch at 1600x900; a different pose or size needs another window.
     let mask: Vec<bool> = (0..900).flat_map(|y| (0..1600).map(move |x| (60..150).contains(&y) && (720..820).contains(&x))).collect();
     let (red, on) = (noise61("red", &["clouds.light_far_taps=1"], &mask), noise61("on", &["clouds.light_far_taps=2"], &mask));
     let range = |v: &[f32; 3]| (v.iter().cloned().fold(f32::MAX, f32::min), v.iter().cloned().fold(f32::MIN, f32::max));

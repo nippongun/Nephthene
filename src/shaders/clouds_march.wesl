@@ -335,7 +335,7 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
         let tn = select(t1, max(u.far_m, t0), far);
         let dt_far = (t1 - tn) / u.far_samples;
         // Whole shell past the start: long steps from the beginning. Only when far: a ray with no shell (t1 <= t0, storm only) keeps the
-        // old (t1 - t0) / n (a verifier found far off giving those rays dt 0, which broke G32's red arm).
+        // old (t1 - t0) / n (far off once gave those rays dt 0, which broke G32's red arm).
         var far_mode = far && tn <= t0;
         var dt = select((t1 - t0) / n, dt_far, far_mode);
         let cs = dot(d, u.sun_dir);

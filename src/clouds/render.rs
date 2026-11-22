@@ -374,7 +374,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
     });
 }
 
-/// `cur`: premultiplied exposed cloud colour and opacity. `t`: cloud depth in metres (0 = no cloud), for the W2 resolve.
+/// `cur`: premultiplied exposed cloud colour and opacity. `t`: cloud depth in metres (0 = no cloud), for the resolve.
 /// `flash`: the march's flash light, low res, read only by the composite.
 /// `read`/`write`: the resolved history pair, swapped every frame; the composite shows `write`.
 #[derive(Component)]
@@ -605,9 +605,10 @@ fn clouds_march(
     drawn: Local<std::sync::atomic::AtomicU32>, frame: Res<FrameCount>, timing: Option<Res<PassTiming>>, mut march_far: Local<Option<CachedRenderPipelineId>>,
 ) {
     let Some(render) = render else { return };
-    // The far term of clouds.look.air_scale is compiled in only while air_scale_far_m is on (clouds_march.wesl `air_scale_at`): a second march pipeline, queued the first time.
+    // The far term of clouds.look.air_scale is compiled in only while air_scale_far_m is on (clouds_march.wesl `air_scale_at`): a second march pipeline, queued the first
+    // time. Until it has compiled the plain march draws, so the march and the cookie do not skip frames.
     let far = params.as_ref().is_some_and(|p| p.gpu.air_scale_far_m > 0.0);
-    let id = if far {
+    let id = crate::variant_or_plain(far.then(|| {
         *march_far.get_or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("cloud_march_far_air".into()),
             layout: vec![render.atmo.clone(), render.cloud.clone()],
@@ -620,7 +621,7 @@ fn clouds_march(
             }),
             ..default()
         }))
-    } else { render.march };
+    }), |id| cache.get_render_pipeline(id).is_some(), || render.march);
     let Some(pipeline) = cache.get_render_pipeline(id) else { return };
     let ts = |i: u32| timing.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.qs, beginning_of_pass_write_index: Some(2 * i), end_of_pass_write_index: Some(2 * i + 1) });
     let (tex, bg, atmo_i, settings_i, transforms_i, view_i) = view.into_inner();

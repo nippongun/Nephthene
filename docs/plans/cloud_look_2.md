@@ -94,17 +94,17 @@ Noise floor: a repeat of default and of B at sky_east 0.4 gives identical values
 
 ---
 
-# Look sheet 2b (wave 2: the fixes on this branch)
+# Look sheet 2b (the fixes on this branch)
 
 Branch `clouds/overhaul` at 43c6bd0. Rendered after the fixes: `ambient_cover` now shades the ground bounce by the column (G54), `ambient_density_cap`
 (G60), `light_far_taps` (G61), `opaque_alpha` (G62); `resolve.blue_noise` is gone. **Candidates, untuned; no default changes.** The tables above
-are kept as they were (wave 1, before the fixes); the numbers below are not comparable one to one, because the arms changed.
+are kept as they were (before the fixes); the numbers below are not comparable one to one, because the arms changed.
 
 ## Presets as exact `--set` lists (all with storms, ground fog and rays off)
 
 Common to A-D: `--set clouds.light_mean_erode=true --set clouds.look.ambient_density_cap=0.25 --set clouds.opaque_alpha=0.99`.
-`light_far_taps` is 2 in A-C and 8 in D. A-C keep their wave-1 values and add only the new knobs (`ambient_density_cap`, `light_far_taps`,
-`opaque_alpha`); `ambient_cover` keeps its wave-1 value but now acts on the ground bounce too.
+`light_far_taps` is 2 in A-C and 8 in D. A-C keep their first values and add only the new knobs (`ambient_density_cap`, `light_far_taps`,
+`opaque_alpha`); `ambient_cover` keeps its first value but now acts on the ground bounce too.
 
 - **A**: `--set clouds.light_gain=4 --set clouds.ambient_scale=0.8 --set clouds.look.ambient_occlusion=0.08 --set clouds.shoulder=2 --set clouds.shoulder_limit=4 --set clouds.look.ms_fill=0.5 --set clouds.look.ms_k=0.11 --set clouds.look.edge_gain=1.5 --set clouds.look.density_top=1.3 --set clouds.look.base_erode=0.2 --set clouds.look.ambient_cover=0.08 --set clouds.light_mean_erode=true --set clouds.look.ambient_density_cap=0.25 --set clouds.light_far_taps=2 --set clouds.opaque_alpha=0.99`
 - **B**: `--set clouds.light_gain=8 --set clouds.ambient_scale=0.6 --set clouds.look.ambient_occlusion=0.15 --set clouds.shoulder=4 --set clouds.shoulder_limit=8 --set clouds.look.ms_fill=1 --set clouds.look.ms_k=0.11 --set clouds.look.edge_gain=2 --set clouds.look.density_top=1.6 --set clouds.look.base_erode=0.35 --set clouds.look.ambient_cover=0.15 --set clouds.look.phase_g_fwd=0.9 --set clouds.light_mean_erode=true --set clouds.look.ambient_density_cap=0.25 --set clouds.light_far_taps=2 --set clouds.opaque_alpha=0.99`
@@ -124,8 +124,8 @@ was speckled most.
 Crops at full resolution (400x300 of the 1600x900 frames) in `shots/look2b/crops/<arm>_<region>.png`: `west16_band` = x 950-1350 y 70-370 (the
 flagged 120-320 centred), `west16_blotch` = x 570-970 y 0-300 (the flagged 720-820 x 60-150 centred), `up_base` = x 880-1280 y 500-800 of sky_up 12 h 0.7
 (a dark cloud base; my choice). Shots as above: `--shot <pose> --hour <h> --settle 200 --size 1600x900 --set clouds.coverage_override=<0.4|0.7>`, views 0 (picture),
-2 (direct), 3 (ambient), 4 (alpha). Script: the measures are those of the wave-1 table (same decode, top 37 % of the frame for luma, p95/p5, p50/sky, blue-red, edge)
-plus **hp std** = std of (luma - its 5x5 box blur) over opaque cloud (alpha probe > 0.95) eroded by 7x7, over the whole frame (the verifier's metric, which reaches the far rows
+2 (direct), 3 (ambient), 4 (alpha). Script: the measures are those of the first table (same decode, top 37 % of the frame for luma, p95/p5, p50/sky, blue-red, edge)
+plus **hp std** = std of (luma - its 5x5 box blur) over opaque cloud (alpha probe > 0.95) eroded by 7x7, over the whole frame (the check's metric, which reaches the far rows
 and reproduces his 0.49 at the default and 2.1 for C) and over the top 37 %. The two probes (2, 3) clip at 255 once `light_gain` is above about 4, so the section 2 rows
 "direct share" and "ambient p95/p5" are valid for the default only (median direct share 0.08-0.16, ambient p95/p5 1.10-1.21); for A-D they read 0.5-1.0 and 1.0-2.9 and mean nothing.
 Noise floor: renders are deterministic, so a repeat is 0 by construction; the grain figure's floor is the jitter-pattern spread, 0.065 on the sigma of two patterns
@@ -186,11 +186,11 @@ Noise floor: renders are deterministic, so a repeat is 0 by construction; the gr
 - **D**: white tops (p95 220-247), dark navy undersides (sky_up base RGB 70, 79, 107, min luma 54; p5 72 at sky_up 0.7), bright white rim on the lit edges toward the sun
   (sky_west 17.6 h, x 520-680 y 90-280 and the sun-side gap of sky_west 16 h 0.7), edges 3.6-4.3 px at coverage 0.4; the band crop is smooth; the blotch crop has a faint dark blob (min luma 124), which stays the same at 2, 4, 8 and 32 far taps, so it is the converged light (a backlit thick core), not jitter;
   sky_up 0.7 base is smooth with a hard edge. Still wrong: the undersides are blue, not neutral grey (blue-red +2 to +43 against +14 to +21 at the default, highest toward the sun,
-  because the darker the cloud the larger the share of the aerial perspective of the 1.5-2 km air in front, which has no knob in this sheet; the wave-1b verifier's arms put it at about a third of the base,
+  because the darker the cloud the larger the share of the aerial perspective of the 1.5-2 km air in front, which has no knob in this sheet; the later check's arms put it at about a third of the base,
   and zeroing it gives neutral at luma 35); not near-black (p5 72-117, min 54 in the sky_up base crop); grain not gone: hp std 0.6-2.0 (vs 0.4-0.5 default), a faint stipple remains at the terminator at sky_east 16 h
   (the hp metric also counts the crisp internal edges asked for).
 
-## Open (wave 2)
+## Open
 
 - Neutral near-black undersides need a multiplier on the aerial in-scatter in front of the cloud (`s_air`, `clouds_march.wesl` ~l.499/527); no config knob reaches it. Not built here (a look decision).
 - D's `light_far_taps` 8 is one density tap per extra tap per body: cost gate `cost_clouds_look_knobs` is owed on an idle machine (not run).

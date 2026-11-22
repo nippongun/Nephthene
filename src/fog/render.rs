@@ -191,13 +191,12 @@ fn prepare(
         let defs = if ms { vec!["MULTISAMPLED".into()] } else { vec![] };
         // The far cloud-shadow code is compiled in only while clouds.shadow_far_m is on, so the default shader is the one from before it existed.
         let far = params.gpu.sh_far_on > 0.0;
-        let march_defs: Vec<bevy::shader::ShaderDefVal> = defs.iter().cloned().chain(far.then(|| "FAR_SHADOW".into())).collect();
-        let march = *render.march.entry((ms, far)).or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
+        let mut queue_march = |far: bool| *render.march.entry((ms, far)).or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("ground_fog_march".into()),
             layout: vec![render.atmo.clone(), render.data[ms as usize].clone(), render.scene_layout.clone()],
             vertex: render.fullscreen.to_vertex_state(),
             fragment: Some(FragmentState {
-                shader: render.shader.clone(), entry_point: Some("march_low".into()), shader_defs: march_defs.clone(),
+                shader: render.shader.clone(), entry_point: Some("march_low".into()), shader_defs: defs.iter().cloned().chain(far.then(|| "FAR_SHADOW".into())).collect(),
                 targets: vec![Some(TextureFormat::Rgba16Float.into()), Some(TextureFormat::R32Float.into())], ..default()
             }),
             ..default()
@@ -212,12 +211,12 @@ fn prepare(
             }),
             ..default()
         }));
-        let composite = *render.composite.entry((ms, format, far)).or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
+        let mut queue_composite = |far: bool| *render.composite.entry((ms, format, far)).or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("ground_fog_composite".into()),
             layout: vec![render.atmo.clone(), render.data[ms as usize].clone(), render.comp.clone()],
             vertex: render.fullscreen.to_vertex_state(),
             fragment: Some(FragmentState {
-                shader: render.shader.clone(), entry_point: Some("composite".into()), shader_defs: march_defs,
+                shader: render.shader.clone(), entry_point: Some("composite".into()), shader_defs: defs.iter().cloned().chain(far.then(|| "FAR_SHADOW".into())).collect(),
                 // Premultiplied over the scene; the target's alpha is kept.
                 targets: vec![Some(ColorTargetState { format, write_mask: ColorWrites::ALL, blend: Some(BlendState {
                     color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
@@ -227,6 +226,9 @@ fn prepare(
             }),
             ..default()
         }));
+        // Until the far variants of both passes have compiled, the plain ones draw (queued only then), so the fog does not skip frames.
+        let (march, composite) = crate::variant_or_plain(far.then(|| (queue_march(true), queue_composite(true))),
+            |(m, c)| cache.get_render_pipeline(m).is_some() && cache.get_render_pipeline(c).is_some(), || (queue_march(false), queue_composite(false)));
         let full = over.map_or(view.viewport.zw(), |o| o.0);
         let size = (full.as_vec2() * params.render_scale.clamp(0.1, 1.0)).ceil().as_uvec2().max(UVec2::ONE);
         let mut tex = |label, format| textures.get(&device, TextureDescriptor {

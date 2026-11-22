@@ -100,12 +100,21 @@ fn probe_shot(label: &str, step: &str, sets: &[&str]) -> RgbImage {
 
 /// The three `resolve.jitter_step` patterns the floors come from.
 const G73_STEPS: [&str; 3] = ["0.618034", "0.7", "0.382"];
+/// The three cloud fields: `clouds.base_tile_m` (the default, then 0.8 x and 1.2 x it) rescales the base noise, so each is another field (the clock
+/// is frozen in a shot, so the wind offset, the map seed and the hour do not move the noise). Field i is shot with pattern i.
+const G73_FIELDS: [&str; 3] = ["clouds.base_tile_m=11000.0", "clouds.base_tile_m=8800.0", "clouds.base_tile_m=13200.0"];
+/// Red arm: the type noise is sampled at `base_tile_m` x `vary_tile_mul`; at this scale it is one value over the whole frame, so `type_var` moves
+/// every top by the same amount and spreads none.
+// ponytail: 1e6 x 11 km is far past the 120 km frame at any mip; a switch that forces a constant noise would be the exact form.
+const G73_FLAT: &str = "clouds.look.vary_tile_mul=1000000.0";
 
 /// Pose `sky_up`, noon, coverage 0.5. Opaque columns = the alpha probe (`debug_view` 4, untonemapped) above 0.98, from the type_var 0 frame of the
-/// same pattern (the knob moves the tops, and the mask must not follow it). Metric: std over them of the cloud-top altitude probe (`debug_view` 6,
-/// a share of the layer's depth). Floor: the spread (max - min) of the type_var 0 std over the three patterns. Budget: the std with type_var 0.5
-/// must exceed the std with 0 by more than 3 x floor, at each pattern (three jitter-spread floors keep the gain from being a pattern's grain).
-/// Red arm: the "on" arm set to type_var 0 (pattern 0), the missing mechanic: its gain over the off frame must not pass the budget.
+/// same field and pattern (the knob moves the tops, and the mask must not follow it). Metric: std over them of the cloud-top altitude probe (`debug_view` 6,
+/// a share of the layer's depth). Floor: the spread (max - min) of the type_var 0 std over three different cloud fields (each with its own
+/// jitter pattern), so it holds the field's own variation and the grain. Budget: the std with type_var 1 must exceed the std with 0 by more
+/// than 3 x floor, in each field. Red arm: the type noise made flat (`G73_FLAT`, the map's type is already one value), so type_var has nothing
+/// to spread: its gain over the same flat frame with type_var 0 must not pass the budget. type_var 1, the top of the knob's range: at 0.5 the gain
+/// was 0.008 / -0.003 / 0.015 against a field spread of 0.004, so the metric did not separate it from the field.
 #[test]
 #[ignore = "manual gate"]
 fn g73_type_var_spreads_the_cloud_tops() {
@@ -115,20 +124,23 @@ fn g73_type_var_spreads_the_cloud_tops() {
     };
     let (mut off, mut on, mut n) = ([0f32; 3], [0f32; 3], [0usize; 3]);
     for (i, st) in G73_STEPS.iter().enumerate() {
-        let alpha = probe_shot(&format!("g73_alpha_{i}"), st, &["clouds.debug_view=4"]);
-        let a = std_on_mask(&probe_shot(&format!("g73_off_{i}"), st, &["clouds.debug_view=6"]), &alpha);
-        let b = std_on_mask(&probe_shot(&format!("g73_on_{i}"), st, &["clouds.debug_view=6", "clouds.formation.type_var=0.5"]), &alpha);
+        let f = G73_FIELDS[i];
+        let alpha = probe_shot(&format!("g73_alpha_{i}"), st, &["clouds.debug_view=4", f]);
+        let a = std_on_mask(&probe_shot(&format!("g73_off_{i}"), st, &["clouds.debug_view=6", f]), &alpha);
+        let b = std_on_mask(&probe_shot(&format!("g73_on_{i}"), st, &["clouds.debug_view=6", "clouds.formation.type_var=1.0", f]), &alpha);
         (off[i], on[i], n[i]) = (a.0, b.0, a.1);
     }
     let spread = |v: &[f32; 3]| v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min);
     let floor = spread(&off);
     let gains: Vec<f32> = (0..3).map(|i| on[i] - off[i]).collect();
-    let alpha0 = probe_shot("g73_alpha_red", G73_STEPS[0], &["clouds.debug_view=4"]);
-    let red = std_on_mask(&probe_shot("g73_red", G73_STEPS[0], &["clouds.debug_view=6", "clouds.formation.type_var=0.0"]), &alpha0).0 - off[0];
-    println!("G73 opaque columns {n:?}; std of cloud-top altitude (share of the layer) type_var 0 {off:.4?} (floor = spread {floor:.5}), type_var 0.5 {on:.4?}; gain {gains:.5?} (budget > 3 x floor = {:.5}); red arm (type_var 0) {red:.5}", 3.0 * floor);
+    let flat_alpha = probe_shot("g73_alpha_flat", G73_STEPS[0], &["clouds.debug_view=4", G73_FIELDS[0], G73_FLAT]);
+    let flat_off = std_on_mask(&probe_shot("g73_flat_off", G73_STEPS[0], &["clouds.debug_view=6", G73_FIELDS[0], G73_FLAT]), &flat_alpha).0;
+    let flat_on = std_on_mask(&probe_shot("g73_flat_on", G73_STEPS[0], &["clouds.debug_view=6", "clouds.formation.type_var=1.0", G73_FIELDS[0], G73_FLAT]), &flat_alpha).0;
+    let red = flat_on - flat_off;
+    println!("G73 opaque columns {n:?}; std of cloud-top altitude (share of the layer) type_var 0 {off:.4?} (floor = spread over three fields {floor:.5}), type_var 1 {on:.4?}; gain {gains:.5?} (budget > 3 x floor = {:.5}); red arm (flat type noise) {flat_off:.4} -> {flat_on:.4}, gain {red:.5}", 3.0 * floor);
     let mut f = vec![];
     if n.iter().any(|c| *c < 1000) { f.push(format!("too few opaque columns {n:?}")); }
-    for (i, g) in gains.iter().enumerate() { if *g <= 3.0 * floor { f.push(format!("pattern {i}: type_var 0.5 gains {g:.5} <= 3 x floor {:.5}", 3.0 * floor)); } }
-    if red > 3.0 * floor { f.push(format!("red arm gains {red:.5} > budget {:.5}: the budget passes type_var 0", 3.0 * floor)); }
+    for (i, g) in gains.iter().enumerate() { if *g <= 3.0 * floor { f.push(format!("field {i}: type_var 1 gains {g:.5} <= 3 x floor {:.5}", 3.0 * floor)); } }
+    if red > 3.0 * floor { f.push(format!("red arm gains {red:.5} > budget {:.5}: the budget passes a flat type noise", 3.0 * floor)); }
     finish("G73", f);
 }
