@@ -54,12 +54,17 @@ fn high_layer(d: vec3<f32>) -> vec3<f32> {
     // The drift is the cumulus's (wind) times high_wind: another speed.
     let w = u.street_dir;
     let n = vec2(-w.y, w.x);
-    let q = view.world_position.xz + p.xz + u.wind * u.high_wind;
+    let q = view.world_position.xz + p.xz + u.wind * u.high_wind + u.high_offset;
     let s = mix(u.high_stretch, 1.0, u.high_mode);
     let wd = mix(u.high_width, 1.0, u.high_mode);
     let uv = (w * (dot(q, w) / s) + n * (dot(q, n) / wd)) / u.high_tile;
     let f = textureSampleLevel(high_tex, high_sampler, uv, 0.0).rg;
-    // The field is uniform on 0..1, so its top `coverage` share is cloud.
+    // The side of a cell that faces away from the sun (altocumulus, mode 1): the cell field read high_shade_m toward the sun is higher there (the cell
+    // rises away from the sun on its lit side and toward it on its shaded side), as a share of the cloud part of the field. Zero under the sun (no horizontal direction).
+    let sx = u.sun_dir.xz / max(length(u.sun_dir.xz), 1e-3);
+    let uv_s = uv + (w * (dot(sx, w) / s) + n * (dot(sx, n) / wd)) * (u.high_shade_m / u.high_tile);
+    let shade = u.high_mode * u.high_shade * saturate((textureSampleLevel(high_tex, high_sampler, uv_s, 0.0).g - f.g) / max(u.high_cover, 1e-3));
+    // The field is uniform on 0..1 over its material (the whole sky for the first version's field), so its top `coverage` share is cloud.
     // ponytail: the 0.1 floor on cos(zenith) (the sheet's slant path stops growing near the horizon) is look shaping, untuned; the ramp width is clouds.high.edge_soft.
     let dens = smoothstep(0.0, u.high_soft, saturate((mix(f.r, f.g, u.high_mode) - (1.0 - u.high_cover)) / max(u.high_cover, 1e-3)));
     let a = 1.0 - exp(-u.high_od * dens / max(dot(d, p / rh), 0.1));
@@ -75,7 +80,7 @@ fn high_layer(d: vec3<f32>) -> vec3<f32> {
     }
     l_top *= 0.2;
     let t_air = air_segment(re, dot(d, o / re), t, u.air_guard);
-    return (sd * u.high_gain + 0.5 * l_top * u.ambient_scale) * a * t_air * view.exposure;
+    return (sd * u.high_gain * (1.0 - shade) + 0.5 * l_top * u.ambient_scale) * a * t_air * view.exposure;
 }
 
 // The cloud plus the lightning light: additive, alpha unchanged (layout_pins checks this form).

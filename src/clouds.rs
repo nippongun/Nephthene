@@ -107,8 +107,10 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
         map: images.add(Image::new(Extent3d { width: map.width, height: map.height, depth_or_array_layers: 1 }, TextureDimension::D2,
             map.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)),
         oro: images.add(Image::new(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0, 0, 0, 255], TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)),
-        // ponytail: 512^2 texels (a texel is tile_m / 512, 59 m at the default tile): the tile is smooth at that scale. Lift into config if a host needs a finer tile.
-        high: images.add(Image::new(Extent3d { width: 512, height: 512, depth_or_array_layers: 1 }, TextureDimension::D2, w::high_layer::field(512), TextureFormat::Rg8Unorm, RenderAssetUsages::RENDER_WORLD)),
+        // ponytail: the strand and cell field is 2048^2 texels (29 m at the default 60 km tile: a 50 m strand is under two texels); the first version's field is 512^2 (59 m at its 30 km tile).
+        // Lift the sizes into config if a host needs another.
+        high: { let (n, d) = if cfg.clouds.high.legacy_field { (512, w::high_layer::field(512)) } else { (2048, w::high_layer::field_strands(2048)) };
+            images.add(Image::new(Extent3d { width: n, height: n, depth_or_array_layers: 1 }, TextureDimension::D2, d, TextureFormat::Rg8Unorm, RenderAssetUsages::RENDER_WORLD)) },
     });
     println!("CLOUDS map {}x{} coverage {}", map.width, map.height, c.coverage_override.map_or("map".to_string(), |v| format!("override {v:.2}")));
 }
@@ -184,9 +186,12 @@ pub(crate) fn drive(
     m.gpu.air_scale_far_m = wx.cfg.clouds.look.air_scale_far_m;
     m.gpu.column_taper = wx.cfg.clouds.column_taper;
     let h = &wx.cfg.clouds.high;
-    (m.gpu.high_on, m.gpu.high_alt, m.gpu.high_tile, m.gpu.high_cover) = (h.enabled as u32, h.alt_m, h.tile_m.max(1.0), h.coverage);
-    (m.gpu.high_od, m.gpu.high_wind, m.gpu.high_mode, m.gpu.high_stretch) = (h.optical_depth, h.wind_scale, h.mode, h.stretch.max(1.0));
-    (m.gpu.high_gain, m.gpu.high_width, m.gpu.high_soft) = (h.gain, h.streak_width.max(0.01), h.edge_soft.max(0.01));
+    // The strand and cell field is drawn at its own scale (no stretch, no width scale) and the shell is lower toward mode 1; the first version's field keeps both.
+    let (alt, stretch, width) = if h.legacy_field { (h.alt_m, h.stretch.max(1.0), h.streak_width.max(0.01)) } else { (h.alt_m + h.mode * (h.alt_cells_m - h.alt_m), 1.0, 1.0) };
+    (m.gpu.high_on, m.gpu.high_alt, m.gpu.high_tile, m.gpu.high_cover) = (h.enabled as u32, alt, h.tile_m.max(1.0), h.coverage);
+    (m.gpu.high_od, m.gpu.high_wind, m.gpu.high_mode, m.gpu.high_stretch) = (h.optical_depth, h.wind_scale, h.mode, stretch);
+    (m.gpu.high_gain, m.gpu.high_width, m.gpu.high_soft) = (h.gain, width, h.edge_soft.max(0.01));
+    (m.gpu.high_shade, m.gpu.high_shade_m, m.gpu.high_offset) = (h.shade, h.shade_m, Vec2::from(h.offset_m));
     // The layer's base and top now (clouds.layer_cycle; clouds.bottom_m, clouds.top_m when it is off).
     (m.gpu.bottom, m.gpu.top) = (wx.cloud_layer[0], wx.cloud_layer[1]);
     // The clouds read the advected map (map.static_gpu, the test red arm, keeps the unshifted one).

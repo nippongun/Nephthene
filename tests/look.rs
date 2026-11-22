@@ -20,6 +20,7 @@
 //! G68: the high layer's parallax: with the camera 2 km to the side, its image shifts less than the cumulus's, as its height demands.
 //! G69: `clouds.shadow_far_m` puts cloud shadows on far terrain: the luma variance of the terrain band 15-60 km away is higher with the far cookie on, beyond the jitter-pattern floor; the band under 8 km is bit-identical.
 //! G70: `clouds.look.air_scale_far_m` gives far clouds their haze back under a small `air_scale`: the high-pass noise of the far band (cloud depth over 20 km) is lower than with `air_scale` at every distance, beyond the jitter-pattern spread; the near bases do not move.
+//! G76: the high layer's cirrus (mode 0) is not one straight direction: the structure-tensor coherence of its light over its pixels is lower than the first version's field, beyond the field floor.
 //! G72: `clouds.shadow_far_full_res` takes the far shadow's ridge artefacts away: no more pure-black, orange or ridge-darkened pixels than with the far cookie off, and no more stair-stepping of its edges than a march at full resolution, each beyond the jitter-pattern floor.
 mod common;
 use common::*;
@@ -814,7 +815,7 @@ fn g67_high_layer_fills_the_blue_gaps() {
 /// half-res step of the search) and half the quartile range (the correlation sees the whole spread of displacements); (2) it is smaller than
 /// the prediction for 6 km, the cumulus's top and so its smallest possible shift, by more than that tolerance. Floor: the measurement over
 /// three jitter patterns (`resolve.jitter_step`; the sheet has none, so the spread is 0 and the tolerance carries the budget).
-/// Red arm: the sheet at `alt_m` 4500 (inside the cumulus layer) must miss both budgets.
+/// The altocumulus (mode 1) sits at `alt_cells_m` (default 5000), so the green arm sets 9000 for the 9 km sheet. Red arm: the sheet at `alt_cells_m` 4500 (inside the cumulus layer) must miss both budgets.
 fn shot68(label: &str, pose: &str, step: &str, sets: &[&str]) -> RgbImage {
     let st = format!("resolve.jitter_step={step}");
     let mut a = vec!["--hour", "12.0", "--timeout", "900", "--settle", "200", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false", "--set", "rays.enabled=false", "--set", &st];
@@ -872,7 +873,7 @@ fn predicted_shift(alt: f32, keep: &dyn Fn(usize, usize) -> bool) -> (f32, f32) 
 #[test]
 #[ignore = "manual gate"]
 fn g68_high_layer_shifts_less_than_the_cumulus() {
-    const HIGH: [&str; 5] = ["clouds.coverage_override=0.0", "clouds.high.enabled=true", "clouds.high.coverage=0.5", "clouds.high.optical_depth=1.0", "clouds.high.mode=1"];
+    const HIGH: [&str; 6] = ["clouds.coverage_override=0.0", "clouds.high.enabled=true", "clouds.high.coverage=0.5", "clouds.high.optical_depth=1.0", "clouds.high.mode=1", "clouds.high.alt_cells_m=9000"];
     let shift = |tag: &str, st: &str, sets: &[&str]| -> (i32, i32, f32) {
         let a = shot68(&format!("g68_{tag}_a"), "parallax_a", st, sets);
         let b = shot68(&format!("g68_{tag}_b"), "parallax_b", st, sets);
@@ -882,7 +883,7 @@ fn g68_high_layer_shifts_less_than_the_cumulus() {
     };
     let high: Vec<(i32, i32, f32)> = G58_STEPS.iter().enumerate().map(|(i, st)| shift(&format!("high{i}"), st, &HIGH)).collect();
     let cum = shift("cumulus", G58_STEPS[0], &["clouds.coverage_override=0.4"]);
-    let mut low_sets = HIGH.to_vec(); low_sets.push("clouds.high.alt_m=4500");
+    let mut low_sets = HIGH.to_vec(); low_sets.push("clouds.high.alt_cells_m=4500");
     let low = shift("low", G58_STEPS[0], &low_sets);
     let xs: Vec<f32> = high.iter().map(|r| r.0 as f32).collect();
     let spread = xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min);
@@ -1242,4 +1243,96 @@ fn g72_far_shadows_leave_no_ridge_artefacts() {
     if b_red <= b_off[1] + b_floor && r_red <= r_floor { f.push(format!("red arm (half-resolution sampling) passes both the black ({b_red}) and the ridge ({r_red}) budgets; the gate cannot fail")); }
     if s_red.iter().any(|e| *e <= s_floor) { f.push(format!("red arm stays within the pattern floor of the reference: {s_red:.3?} <= {s_floor:.3}; the stair-step check cannot fail")); }
     finish("G72", f);
+}
+
+/// G76: the cirrus (mode 0) of the high layer is not one direction everywhere. Pose sky_up 12 h, coverage 0.4 (storms, ground fog and rays off), preset F plus
+/// the layer (`G76_F`, the list of docs/plans/cloud_look_4.md, coverage 0.5, optical depth 0.8, gain 0.1), 960x540. The layer's light is the frame with the layer on
+/// minus the same frame with it off (the sky and the cumulus cancel), as luma minus its 15x15 box mean; the pixels are G67's blue gap (alpha probe under 1% over a 7x7
+/// neighbourhood, ray above 30 deg, and no cumulus within 8 px), where that difference is the layer alone. Metric: the structure tensor's coherence over the pixels,
+/// summed over the whole area (Sobel gradients; coherence = (l1 - l2) / (l1 + l2) = sqrt((Jxx - Jyy)^2 + 4 Jxy^2) / (Jxx + Jyy): 1 for one direction everywhere, 0 for none), with
+/// each edge pixel's tensor divided by its trace first so that every edge counts the same whatever its brightness (a few bright strands near the sun's forward lobe
+/// decide the plain sum; it is printed, not gated: with it the first version's value runs 0.80-0.98 over the offsets, a spread wider than its gap to the strands').
+/// Arms: the strand generator (the default) and the first version's field (`clouds.high.legacy_field=true`, `tile_m` 30000, `stretch` 8, `streak_width` 0.5), each at
+/// three offsets into the tile (`clouds.high.offset_m`: other samples of the same field; the drift is frozen in a shot). Floor: the larger of the two generators'
+/// spread (max - min) of the metric over the three offsets. Budget: every strand-generator value is below the first version's lowest by more than that floor.
+/// Reason: the review read the first version as one direction everywhere (0.87); another field instance moves the metric by the floor without changing what the field is.
+/// Red arm: the first version's field as the candidate, at a fourth offset: it must fail the same budget (the mechanism absent: no angle field, no hooks, no fraying).
+fn shot76(label: &str, step: &str, sets: &[&str]) -> RgbImage {
+    let st = format!("resolve.jitter_step={step}");
+    let mut a = vec!["--hour", "12.0", "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "clouds.coverage_override=0.4", "--set", &st];
+    for s in G76_F.iter().chain(sets) { a.extend(["--set", *s]); }
+    read(&shoot(label, "sky_up", &a), "sky_up")
+}
+
+const G76_F: &[&str] = &["clouds.light_gain=8", "clouds.ambient_scale=0.3", "clouds.look.ambient_occlusion=0.15", "clouds.shoulder=4", "clouds.shoulder_limit=8",
+    "clouds.look.ms_fill=0.25", "clouds.look.ms_k=0.6", "clouds.look.edge_gain=1.5", "clouds.look.density_top=1.2", "clouds.look.base_erode=0.35",
+    "clouds.look.ambient_cover=0.15", "clouds.look.phase_g_fwd=0.9", "clouds.look.phase_back_mix=0.2", "clouds.steps=144", "clouds.light_far_taps=8",
+    "clouds.light_mean_erode=true", "clouds.look.ambient_density_cap=0.25", "clouds.opaque_alpha=0.99", "clouds.look.air_scale=0.1", "clouds.look.air_scale_far_m=12000",
+    "clouds.noise.mips=true", "clouds.shadow_far_m=80000", "clouds.shadow_far_full_res=true", "clouds.formation.type_var=0.4", "clouds.far_lod.enabled=true",
+    "clouds.high.enabled=true", "clouds.high.mode=0", "clouds.high.coverage=0.5", "clouds.high.optical_depth=0.8", "clouds.high.gain=0.1",
+    "storms.enabled=false", "ground_fog.enabled=false", "rays.enabled=false"];
+
+/// Structure-tensor coherence of the luma difference `on - off` minus its 15x15 box mean (the slow part, the sun's forward lobe and the slant path, is one
+/// direction by itself and is not the layer's structure) over `mask`: (plain, normalised, edge pixels, mask pixels the layer changed). Plain sums the tensors
+/// (a few bright strands near the sun decide it); normalised divides each pixel's tensor by its trace first, so every edge counts the same whatever its
+/// brightness. Edge pixels: Sobel response at least 8 (an edge of 2 levels; under it the 8-bit rounding decides the angle).
+fn coherence76(on: &RgbImage, off: &RgbImage, mask: &[bool]) -> (f32, f32, usize, usize) {
+    let (w, h) = (on.width() as i32, on.height() as i32);
+    let raw: Vec<f32> = on.pixels().zip(off.pixels()).map(|(p, q)| luma(p) - luma(q)).collect();
+    let low = box_mean(&raw, w as usize, h as usize, 7);
+    let d: Vec<f32> = raw.iter().zip(&low).map(|(a, b)| a - b).collect();
+    let at = |x: i32, y: i32| d[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    let (mut jxx, mut jyy, mut jxy, mut nxx, mut nyy, mut nxy, mut edge, mut lit) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0usize, 0usize);
+    for y in 0..h { for x in 0..w {
+        if !mask[(y * w + x) as usize] { continue; }
+        if raw[(y * w + x) as usize] != 0.0 { lit += 1; }
+        let gx = (at(x + 1, y - 1) + 2.0 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2.0 * at(x - 1, y) - at(x - 1, y + 1)) as f64;
+        let gy = (at(x - 1, y + 1) + 2.0 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2.0 * at(x, y - 1) - at(x + 1, y - 1)) as f64;
+        jxx += gx * gx; jyy += gy * gy; jxy += gx * gy;
+        let t = gx * gx + gy * gy;
+        if t >= 64.0 { edge += 1; nxx += gx * gx / t; nyy += gy * gy / t; nxy += gx * gy / t; }
+    }}
+    let coh = |a: f64, b: f64, c: f64| (((a - b).powi(2) + 4.0 * c * c).sqrt() / (a + b).max(1e-9)) as f32;
+    (coh(jxx, jyy, jxy), coh(nxx, nyy, nxy), edge, lit)
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g76_cirrus_is_not_one_direction() {
+    let alpha = shot76("g76_alpha", G58_STEPS[0], &["clouds.debug_view=4", "clouds.high.enabled=false"]);
+    let (w, h, full) = (alpha.width() as i32, alpha.height() as i32, full_of(&alpha));
+    let (pos, look) = (Vec3::new(0.0, 1.7, 30.0), Vec3::new(0.0, 1000.0, 330.0));
+    let clear = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && (alpha.get_pixel(x as u32, y as u32)[0] as f32 / full) < 0.01;
+    let mask: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
+        let el = pose_ray(pos, look, 90.0, x as f32 + 0.5, y as f32 + 0.5, (w as f32, h as f32)).y.asin().to_degrees();
+        el > 30.0 && (-3..=3).all(|j| (-3..=3).all(|i| clear(x + i, y + j)))
+    }).collect();
+    // The box mean and the Sobel kernel reach 8 px: the pixels used are those with no cumulus within 8 px, where the layer is the only change.
+    let mask: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).zip(&mask).map(|((x, y), m)| *m && (-8..=8).all(|j| (-8..=8).all(|i| clear(x + i, y + j)))).collect();
+    let n = mask.iter().filter(|b| **b).count();
+    let off = shot76("g76_off", G58_STEPS[0], &["clouds.high.enabled=false"]);
+    // ponytail: the offsets (m) are three arbitrary samples of the tile, 60 km and 30 km periods; the fourth is the red arm's.
+    let offsets = ["[0,0]", "[21000,13000]", "[-17000,26000]"];
+    let measure = |tag: &str, i: usize, extra: &[&str], offset: &str| -> (f32, usize) {
+        let off_set = format!("clouds.high.offset_m={offset}");
+        let mut sets = vec![off_set.as_str()];
+        sets.extend(extra);
+        let r = coherence76(&shot76(&format!("g76_{tag}{i}"), G58_STEPS[0], &sets), &off, &mask);
+        println!("G76 {tag} offset {offset}: coherence of the normalised tensors {:.3} (plain sum {:.3}), {} edge pixels, {} layer pixels of {n}", r.1, r.0, r.2, r.3);
+        (r.1, r.3)
+    };
+    let strands: Vec<(f32, usize)> = offsets.iter().enumerate().map(|(i, o)| measure("strands", i, &[], o)).collect();
+    let first: Vec<(f32, usize)> = offsets.iter().enumerate().map(|(i, o)| measure("first", i, &["clouds.high.legacy_field=true", "clouds.high.tile_m=30000", "clouds.high.stretch=8", "clouds.high.streak_width=0.5"], o)).collect();
+    let red = measure("red", 3, &["clouds.high.legacy_field=true", "clouds.high.tile_m=30000", "clouds.high.stretch=8", "clouds.high.streak_width=0.5"], "[-30000,5000]");
+    let spread = |v: &[(f32, usize)]| v.iter().map(|r| r.0).fold(f32::MIN, f32::max) - v.iter().map(|r| r.0).fold(f32::MAX, f32::min);
+    let floor = spread(&strands).max(spread(&first));
+    let (s_max, f_min) = (strands.iter().map(|r| r.0).fold(f32::MIN, f32::max), first.iter().map(|r| r.0).fold(f32::MAX, f32::min));
+    let budget = f_min - floor;
+    println!("G76 strands {:.3?} (spread {:.3}); first version {:.3?} (spread {:.3}); floor {floor:.3}; budget: every strand value below {budget:.3} (first version's lowest {f_min:.3} minus the floor); red arm (first version, 4th offset) {:.3}", strands.iter().map(|r| r.0).collect::<Vec<_>>(), spread(&strands), first.iter().map(|r| r.0).collect::<Vec<_>>(), spread(&first), red.0);
+    let mut f = vec![];
+    if n < 20000 { f.push(format!("too few blue-gap pixels: {n}")); }
+    for (tag, v) in [("strands", &strands), ("first", &first)] { if v.iter().any(|r| r.1 * 100 < n) { f.push(format!("{tag}: the layer changes under 1% of the gap pixels at some offset ({v:?}): too few for a tensor")); } }
+    if s_max >= budget { f.push(format!("the strands' coherence {s_max:.3} is not below the first version's {f_min:.3} by the floor {floor:.3}")); }
+    if red.0 < budget { f.push(format!("red arm (first version) meets the budget: {:.3} < {budget:.3}; the gate cannot fail", red.0)); }
+    finish("G76", f);
 }

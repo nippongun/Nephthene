@@ -185,6 +185,10 @@ struct Clouds {
     high_soft: f32,
     // clouds.column_taper: the column cap's fall per layer depth away from the reference level (0 = same cap at every height).
     column_taper: f32,
+    // clouds.high: darkening of a cell's side away from the sun, the distance (m) of the second read of the field for it, the field's offset (m).
+    high_shade: f32,
+    high_shade_m: f32,
+    high_offset: vec2<f32>,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).

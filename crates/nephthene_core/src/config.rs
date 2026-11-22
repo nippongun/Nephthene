@@ -584,7 +584,8 @@ pub struct HighLayer {
     pub enabled: bool,
     /// Shell altitude above the ground (m); above `clouds.top_m` and the camera.
     pub alt_m: f32,
-    /// Tile edge in world metres: the pattern repeats at this period.
+    /// Tile edge in world metres: the pattern repeats at this period. The new field's feature sizes (strands 2-10 km, cells 300-1000 m) are set for
+    /// `high_layer::TILE_M` (60000, the default) and scale with this value.
     pub tile_m: f32,
     /// Fraction of the sky the field covers (0..1).
     pub coverage: f32,
@@ -592,20 +593,31 @@ pub struct HighLayer {
     pub optical_depth: f32,
     /// Multiplies the cumulus's drift (clouds.wind_scale x the wind), so the layer moves at another speed.
     pub wind_scale: f32,
-    /// 0 = cirrus streaks (fractal field stretched along the wind), 1 = altocumulus (cellular field, no stretch).
+    /// 0 = cirrus (strands in patches, their direction turning slowly), 1 = altocumulus (rows or a mackerel pattern of small cells with gaps); between mixes the fields.
     pub mode: f32,
-    /// Cirrus streak length over width along the wind (1 = no stretch); fades out toward mode 1.
+    /// `legacy_field` only: cirrus streak length over width along the wind (1 = no stretch); fades out toward mode 1.
     pub stretch: f32,
     /// Multiplies the sun's and moon's light on the sheet (the cumulus's `clouds.light_gain` is not used: that one is set for thick cloud and
     /// would blow a thin sheet out to white).
     pub gain: f32,
-    /// Streak width: scales the cirrus field's feature size across the wind (below 1 = thinner, finer streaks, above 1 = broader); fades out toward mode 1.
+    /// `legacy_field` only: scales the cirrus field's feature size across the wind (below 1 = thinner, finer streaks, above 1 = broader); fades out toward mode 1.
     pub streak_width: f32,
     /// Width of the density ramp at the field's threshold, as a share of the field's cloud part (0.1 = a crisp edge, 1 = the whole cloud part is ramp: wispy ends, soft cell edges).
     pub edge_soft: f32,
+    /// Shell altitude (m) of the altocumulus (mode 1); the shell between is `alt_m` + mode x (`alt_cells_m` - `alt_m`). Ignored with `legacy_field`.
+    pub alt_cells_m: f32,
+    /// Darkening of the side of each altocumulus cell that faces away from the sun (0 = none, 1 = black), scaled by `mode`; the lit side keeps the sheet's light, so the clipping is unchanged.
+    pub shade: f32,
+    /// Distance (m) along the sun's horizontal direction at which the cell field is read a second time for the shade.
+    pub shade_m: f32,
+    /// Startup only: build the first version's field (a stretched fractal for mode 0, soft domes for mode 1; `stretch` and `streak_width` act on it, `alt_cells_m` does not)
+    /// in place of the strand and cell generator. The test red arm of the cirrus look; set `tile_m` 30000 with it for the first version's scale.
+    pub legacy_field: bool,
+    /// Where in the tile the world origin falls (m, x then z, added to the drift): another offset is another sample of the same field.
+    pub offset_m: [f32; 2],
 }
 impl Default for HighLayer {
-    fn default() -> Self { HighLayer { enabled: false, alt_m: 9000.0, tile_m: 30000.0, coverage: 0.3, optical_depth: 0.3, wind_scale: 1.0, mode: 0.0, stretch: 8.0, gain: 1.0, streak_width: 0.5, edge_soft: 0.9 } }
+    fn default() -> Self { HighLayer { enabled: false, alt_m: 9000.0, tile_m: 60000.0, coverage: 0.3, optical_depth: 0.3, wind_scale: 1.0, mode: 0.0, stretch: 8.0, gain: 1.0, streak_width: 0.5, edge_soft: 0.9, alt_cells_m: 5000.0, shade: 0.8, shade_m: 150.0, legacy_field: false, offset_m: [0.0, 0.0] } }
 }
 
 /// The cloud layer's base and depth through the day and the year (`nephthene_core::cycle::layer`, docs/weather_map.md): the layer

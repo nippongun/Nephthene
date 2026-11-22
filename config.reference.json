@@ -289,7 +289,7 @@
     "high": {
       "enabled": false,
       "alt_m": 9000.0,
-      "tile_m": 30000.0,
+      "tile_m": 60000.0,
       "coverage": 0.3,
       "optical_depth": 0.3,
       "wind_scale": 1.0,
@@ -297,7 +297,15 @@
       "stretch": 8.0,
       "gain": 1.0,
       "streak_width": 0.5,
-      "edge_soft": 0.9
+      "edge_soft": 0.9,
+      "alt_cells_m": 5000.0,
+      "shade": 0.8,
+      "shade_m": 150.0,
+      "legacy_field": false,
+      "offset_m": [
+        0.0,
+        0.0
+      ]
     },
     "layer_cycle": {
       "enabled": false,
