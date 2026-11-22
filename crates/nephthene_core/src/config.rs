@@ -325,7 +325,7 @@ pub struct Clouds {
     pub enabled: bool,
     /// Replace the map's coverage everywhere (0..1); None = the map.
     pub coverage_override: Option<f32>,
-    /// Probe output instead of the look: 0 off, 1 exposed max channel, 2 direct light, 3 sky ambient, 4 cloud alpha, 5 cloud depth.
+    /// Probe output instead of the look: 0 off, 1 exposed max channel, 2 direct light, 3 sky ambient, 4 cloud alpha, 5 cloud depth, 6 altitude where the transmittance first falls to 0.5 (0 the layer's base, 1 its top; 0 where it never does).
     pub debug_view: u32,
     /// Print GPU pass timings every 60 frames (needs TIMESTAMP_QUERY): PASSMS and FOGMS. Their readback blocks the CPU each frame, and on
     /// Metal a span runs from the frame's start to the pass's end (see src/timing.rs); measure cost with frame_timing.

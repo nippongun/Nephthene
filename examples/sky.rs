@@ -20,6 +20,7 @@
 //! `--room-lit` for lit concrete instead of the unlit test colours, `--room-tint` for dark tinted glass (G42), `--room-deep` to put the west wall 13 m away (G43).
 //! `--print-config` prints the effective config as JSON and exits (the reference file).
 //! `--describe` (shots): after the settle frames, prints one `DESCRIBE` line: the weather at the camera (`nephthene_core::dash::describe`).
+//! `--no-tonemap` (shots): the shot camera uses `Tonemapping::None`, so a `clouds.debug_view` probe reaches the PNG as written (linear, sRGB-encoded by the target).
 //! Exit codes: 0 ok, 3 timeout, 4 bad argument.
 use bevy::{
     asset::{load_internal_asset, uuid_handle},
@@ -350,7 +351,7 @@ impl Plugin for ShotPlugin {
         let turn = a.get("--turn").map(|v| { let (d, n) = v.split_once(',').unwrap_or_else(|| die("--turn deg,frames")); (d.trim().parse::<f32>().unwrap_or(0.0), n.trim().parse::<f32>().unwrap_or(1.0)) });
         let glide = a.get("--glide").map(|v| { let (x, z) = v.split_once(',').unwrap_or_else(|| die("--glide vx,vz")); Vec3::new(x.trim().parse().unwrap_or_else(|_| die("--glide")), 0.0, z.trim().parse().unwrap_or_else(|_| die("--glide"))) });
         app.insert_resource(Shot { pose: p, out, frames: 0, fired: false, taken: 0, seq, sf: a.num("--scale-factor").unwrap_or(1.0), sway: a.num("--sway"), turn, glide,
-                settle: a.num("--settle").unwrap_or(SETTLE_FRAMES), timeout: a.num("--timeout").unwrap_or(240.0), panel_test: a.has("--panel-test") || a.has("--panel-test-red"), panel_red: a.has("--panel-test-red"), describe: a.has("--describe") })
+                settle: a.num("--settle").unwrap_or(SETTLE_FRAMES), timeout: a.num("--timeout").unwrap_or(240.0), panel_test: a.has("--panel-test") || a.has("--panel-test-red"), panel_red: a.has("--panel-test-red"), describe: a.has("--describe"), no_tonemap: a.has("--no-tonemap") })
             // Deterministic frames: 60 Hz of simulated time per update, whatever the wall clock does.
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_micros(16_667)))
             .add_systems(Startup, spawn_cam)
@@ -435,7 +436,7 @@ fn panel_scroll_test(shot: Res<Shot>, target: Res<Target>, mut input: MessageWri
 struct Target(Handle<Image>);
 
 #[derive(Resource)]
-struct Shot { pose: Pose, out: String, frames: u32, fired: bool, taken: u32, seq: Option<(u32, u32, Option<Vec<u32>>)>, sf: f32, sway: Option<f32>, turn: Option<(f32, f32)>, glide: Option<Vec3>, settle: u32, timeout: f32, panel_test: bool, panel_red: bool, describe: bool }
+struct Shot { pose: Pose, out: String, frames: u32, fired: bool, taken: u32, seq: Option<(u32, u32, Option<Vec<u32>>)>, sf: f32, sway: Option<f32>, turn: Option<(f32, f32)>, glide: Option<Vec3>, settle: u32, timeout: f32, panel_test: bool, panel_red: bool, describe: bool, no_tonemap: bool }
 
 fn spawn_cam(mut commands: Commands, shot: Res<Shot>, cfg: Res<Cfg>, mut images: ResMut<Assets<Image>>) {
     let p = &shot.pose;
@@ -446,6 +447,8 @@ fn spawn_cam(mut commands: Commands, shot: Res<Shot>, cfg: Res<Cfg>, mut images:
     commands.insert_resource(Target(target.clone()));
     let mut cam = commands.spawn((camera_bundle(&cfg.0), RenderTarget::Image(ImageRenderTarget { handle: target, scale_factor: shot.sf }),
         Transform::from_translation(Vec3::from(p.pos)).looking_at(Vec3::from(p.look_at), Vec3::Y), bevy::ui::IsDefaultUiCamera));
+    // `--no-tonemap`: the shot's pixels are the composite's linear output (sRGB-encoded by the target), so a probe is read as written.
+    if shot.no_tonemap { cam.insert(Tonemapping::None); }
     if let Some(f) = p.fov_deg { cam.insert(Projection::Perspective(PerspectiveProjection { fov: f.to_radians(), far: 20_000.0, ..default() })); }
 }
 

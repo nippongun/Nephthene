@@ -318,6 +318,8 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     var av_sum = 0.0;
     var av_w = 0.0;
     var wt = 0.0;
+    // Altitude (m) where the transmittance first falls under 0.5, written only by debug probe 6 (-1: it never does).
+    var top_alt = -1.0;
     var thick = false;
     if has_sh || has_st {
         // Low rays cross the shell obliquely: up to horizon_step_boost x the steps near the horizon so far clouds do not smear into step hatching.
@@ -491,6 +493,7 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
                 if u.debug != 0u || u.poster != 0u {
                     lum_d += tr * (sd * u.light_gain - sd * u.light_gain * ts);
                     lum_a += tr * (sa - sa * ts);
+                    if u.debug == 6u && top_alt < 0.0 && tr * ts <= 0.5 { top_alt = alt; }
                 }
                 wsum += tr;
                 wt += tr * t;
@@ -523,12 +526,15 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     var rgb = lum * t_air * view.exposure;
     if u.debug != 0u {
         // Probes (grey, opaque). 1: exposed max channel before the shoulder, /8. 2: direct sun/moon light, /8.
-        // 3: sky ambient, /8 (both luminance). 4: cloud alpha. 5: cloud depth over max_distance.
+        // 3: sky ambient, /8 (both luminance). 4: cloud alpha. 5: cloud depth over max_distance. 6: altitude where the transmittance
+        // first crosses 0.5, over the layer (0 at the base, 1 at the top; 0 where it never does).
+        // ponytail: 0.5 is the half-transmittance convention for "the top of an opaque column"; no reason to tune it.
         var v = 0.0;
         if u.debug == 1u { v = max(rgb.r, max(rgb.g, rgb.b)) / 8.0; }
         else if u.debug == 2u { v = luma(lum_d * t_air * view.exposure) / 8.0; }
         else if u.debug == 3u { v = luma(lum_a * t_air * view.exposure) / 8.0; }
         else if u.debug == 4u { v = alpha; }
+        else if u.debug == 6u { v = saturate((top_alt - u.bottom) / (u.top - u.bottom)) * select(0.0, 1.0, top_alt >= 0.0); }
         else { v = tc / u.max_distance; }
         return MarchOut(vec4(vec3(v), 1.0), tc, vec4(0.0));
     }

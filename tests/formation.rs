@@ -2,8 +2,8 @@
 //! cargo test --release --test formation -- --ignored --nocapture --test-threads=1`. Metrics print before asserting; every threshold is
 //! a budget with a stated reason. Each knob is off by default, so each gate's red arm is the default.
 //! G44: `clouds.formation.streets` lines the clouds up in rows along the wind.
-//! `clouds.formation.type_var` has no gate yet (docs/bugs.md): no probe reads cloud-top height through the air's haze from above.
 //! G46: `clouds.look.ambient_occlusion` shades the inside of a cloud, so a thick cloud is not one flat tone.
+//! G73: `clouds.formation.type_var` spreads the cloud-top altitude of the opaque columns (`clouds.debug_view` 6, untonemapped).
 mod common;
 use common::*;
 use image::RgbImage;
@@ -82,4 +82,53 @@ fn g46_ambient_occlusion_shades_cloud_bodies() {
     if red <= 0.0 { f.push("no opaque cloud in the red arm".into()); }
     if on < G46_SHADING * red { f.push(format!("cloud bodies no more shaded: {on:.4} < {:.4}", G46_SHADING * red)); }
     finish("G46", f);
+}
+
+/// Pixel level (sRGB-encoded 8 bit) to the linear value the probe wrote: `--no-tonemap` leaves only the target's encoding.
+fn linear(level: u8) -> f32 {
+    let c = level as f32 / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// A flat ground-up shot as `shot`, untonemapped (the cloud probes read as written), at one `resolve.jitter_step` pattern.
+fn probe_shot(label: &str, step: &str, sets: &[&str]) -> RgbImage {
+    let mut args = vec!["--hour", "12.0", "--size", "960x540", "--timeout", "900", "--no-tonemap", "--set", "clouds.coverage_override=0.5", "--set", "storms.enabled=false",
+        "--set", "ground_fog.enabled=false", "--set", Box::leak(format!("resolve.jitter_step={step}").into_boxed_str()) as &str];
+    for s in sets { args.extend(["--set", *s]); }
+    read(&shoot(label, "sky_up", &args), "sky_up")
+}
+
+/// The three `resolve.jitter_step` patterns the floors come from.
+const G73_STEPS: [&str; 3] = ["0.618034", "0.7", "0.382"];
+
+/// Pose `sky_up`, noon, coverage 0.5. Opaque columns = the alpha probe (`debug_view` 4, untonemapped) above 0.98, from the type_var 0 frame of the
+/// same pattern (the knob moves the tops, and the mask must not follow it). Metric: std over them of the cloud-top altitude probe (`debug_view` 6,
+/// a share of the layer's depth). Floor: the spread (max - min) of the type_var 0 std over the three patterns. Budget: the std with type_var 0.5
+/// must exceed the std with 0 by more than 3 x floor, at each pattern (three jitter-spread floors keep the gain from being a pattern's grain).
+/// Red arm: the "on" arm set to type_var 0 (pattern 0), the missing mechanic: its gain over the off frame must not pass the budget.
+#[test]
+#[ignore = "manual gate"]
+fn g73_type_var_spreads_the_cloud_tops() {
+    let std_on_mask = |tops: &RgbImage, alpha: &RgbImage| {
+        let v: Vec<f32> = tops.pixels().zip(alpha.pixels()).filter(|(_, a)| linear(a[0]) > 0.98).map(|(p, _)| linear(p[0])).collect();
+        (mean_std(&v).1, v.len())
+    };
+    let (mut off, mut on, mut n) = ([0f32; 3], [0f32; 3], [0usize; 3]);
+    for (i, st) in G73_STEPS.iter().enumerate() {
+        let alpha = probe_shot(&format!("g73_alpha_{i}"), st, &["clouds.debug_view=4"]);
+        let a = std_on_mask(&probe_shot(&format!("g73_off_{i}"), st, &["clouds.debug_view=6"]), &alpha);
+        let b = std_on_mask(&probe_shot(&format!("g73_on_{i}"), st, &["clouds.debug_view=6", "clouds.formation.type_var=0.5"]), &alpha);
+        (off[i], on[i], n[i]) = (a.0, b.0, a.1);
+    }
+    let spread = |v: &[f32; 3]| v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min);
+    let floor = spread(&off);
+    let gains: Vec<f32> = (0..3).map(|i| on[i] - off[i]).collect();
+    let alpha0 = probe_shot("g73_alpha_red", G73_STEPS[0], &["clouds.debug_view=4"]);
+    let red = std_on_mask(&probe_shot("g73_red", G73_STEPS[0], &["clouds.debug_view=6", "clouds.formation.type_var=0.0"]), &alpha0).0 - off[0];
+    println!("G73 opaque columns {n:?}; std of cloud-top altitude (share of the layer) type_var 0 {off:.4?} (floor = spread {floor:.5}), type_var 0.5 {on:.4?}; gain {gains:.5?} (budget > 3 x floor = {:.5}); red arm (type_var 0) {red:.5}", 3.0 * floor);
+    let mut f = vec![];
+    if n.iter().any(|c| *c < 1000) { f.push(format!("too few opaque columns {n:?}")); }
+    for (i, g) in gains.iter().enumerate() { if *g <= 3.0 * floor { f.push(format!("pattern {i}: type_var 0.5 gains {g:.5} <= 3 x floor {:.5}", 3.0 * floor)); } }
+    if red > 3.0 * floor { f.push(format!("red arm gains {red:.5} > budget {:.5}: the budget passes type_var 0", 3.0 * floor)); }
+    finish("G73", f);
 }
