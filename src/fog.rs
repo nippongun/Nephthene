@@ -191,7 +191,7 @@ fn drive(
         // The far cookie and its frame (a frame with no axes is the one before the first cycle finished).
         let (c, f) = (&wx.cfg.clouds, &cp.far_gpu);
         (g.sh_far_origin, g.sh_far_right, g.sh_far_up, g.sh_far_half) = (f.origin, f.right, f.up, f.half_m);
-        (g.sh_far_direct, g.sh_far_blend) = (c.shadow_far_direct, c.shadow_far_blend);
+        (g.sh_far_direct, g.sh_far_blend, g.sh_far_full) = (c.shadow_far_direct, c.shadow_far_blend, c.shadow_far_full_res as u32 as f32);
         g.sh_far_on = (c.shadow_far_m > 0.0 && f.right != Vec3::ZERO) as u32 as f32;
         cookie_far = Some(cp.far_done.clone());
     }

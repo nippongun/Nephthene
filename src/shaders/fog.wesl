@@ -99,6 +99,8 @@ struct Fog {
     sh_far_up: vec3<f32>,
     sh_far_direct: f32,
     sh_far_blend: f32,
+    // clouds.shadow_far_full_res: 1 = the far shadow on a surface is applied by `composite` per full-resolution pixel, 0 = `march_low` subtracts it per texel.
+    sh_far_full: f32,
 }
 
 @group(1) @binding(0) var<uniform> f: Fog;
@@ -418,7 +420,7 @@ fn march_low(in: FullscreenVertexOutput) -> Low {
         // Far cloud shadow on the surface itself: the light's cookie ends at the near cookie's edge, so the far cookie's direct-sun share comes off the
         // surface's own light here: the scene colour less the aerial in-scatter on the way to it (which the term above already shadows).
         @if(FAR_SHADOW)
-        if f.sh_far_on > 0.0 && t_scene > 0.0 { x_ap += far_surface(eye + d * t_scene, in.uv, a_ap); }
+        if f.sh_far_on > 0.0 && f.sh_far_full <= 0.0 && t_scene > 0.0 { x_ap += far_surface(eye + d * t_scene, in.uv, a_ap); }
         // Only what the transparents in front let through (sky.cloud_shafts_unbounded off): the in-scatter sits in the opaque scene, and
         // alpha-blended glass (which writes no depth) passes a share of it, final / opaque per channel. Without this the full correction
         // came off a glass pixel that holds a fraction of it: negative, black and red cloud-shaped cut-outs in window glass.
@@ -494,6 +496,35 @@ fn resolve(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return mix(hist, c, fr.alpha);
 }
 
+// The far cloud shadow on the surface at this pixel (clouds.shadow_far_full_res), at full resolution: the same share as `march_low`'s, but taken from
+// this pixel's own depth, so a shadow edge on far ground that is steep in the image does not step with the half-resolution texels. The pixel loses
+// `share` of its own colour less the aerial in-scatter: premultiplied, dst (1 - a)(1 - share) + share a_ap (1 - a), whatever the pixel holds, so it
+// cannot go negative on a ridge or a cloud edge. Clouds in front of the surface mask it as in `march_low`.
+@if(FAR_SHADOW)
+fn far_full(fog: vec4<f32>, uv: vec2<f32>, t: f32) -> vec4<f32> {
+    let occ = f.occ_on > 0.0 && f.sun_dir.y > -0.05;
+    if f.sh_far_on <= 0.0 || f.sh_far_full <= 0.0 || t <= 0.0 || !occ { return fog; }
+    let eye = view.world_position;
+    var share = far_shade(eye + uv_to_ray_direction(uv) * t);
+    if share <= 0.0 { return fog; }
+    var cov = textureSampleLevel(cloud_rgba, smp, uv, 0.0).a;
+    if f.occ_mask_behind == 0.0 {
+        let cd = vec2<i32>(textureDimensions(cloud_t));
+        let lp = clamp(vec2<i32>(uv * vec2<f32>(cd)), vec2(0), cd - 1);
+        var tc = 0.0;
+        for (var dy = -1; dy <= 1; dy++) {
+            for (var dx = -1; dx <= 1; dx++) {
+                let s = textureLoad(cloud_t, clamp(lp + vec2(dx, dy), vec2(0), cd - 1), 0).r;
+                if s > 0.0 && (tc <= 0.0 || s < tc) { tc = s; }
+            }
+        }
+        if !(tc > 0.0 && tc < t) { cov = 0.0; }
+    }
+    share *= 1.0 - select(0.0, clamp(cov, 0.0, 1.0), f.occ_cloud_mask > 0.0);
+    let a_ap = sample_aerial_view_lut(uv, t) * view.exposure;
+    return vec4(fog.rgb + share * a_ap * (1.0 - fog.a), 1.0 - (1.0 - fog.a) * (1.0 - share));
+}
+
 // Full-resolution composite of the half-resolution fog over the scene: the 4 texels around the pixel, weighted bilinearly and by how
 // close each texel's surface distance is to this pixel's (sky matches sky), so fog does not bleed across silhouettes.
 @fragment
@@ -504,6 +535,13 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let v = view.view_from_clip * vec4(uv_to_ndc(in.uv), z, 1.0);
         t = length(v.xyz / v.w);
     }
+    var fog = composite_low(in, t);
+    @if(FAR_SHADOW)
+    { fog = far_full(fog, in.uv, t); }
+    return fog;
+}
+
+fn composite_low(in: FullscreenVertexOutput, t: f32) -> vec4<f32> {
     // Where the 4 texels under the bilinear footprint all hold this pixel's surface (or all sky), one filtered fetch; edges weigh them.
     let g = textureGather(0, low_t, t_smp, in.uv);
     let rel = 0.05 * max(t, 1.0);

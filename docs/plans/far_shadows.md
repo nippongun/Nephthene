@@ -45,6 +45,17 @@ The light's cookie cannot take the far image, so a host material that wants the 
 (1 outside |l| 1), blended with the light's near cookie as `fog.wesl` `cloud_shadow` does; multiply the sun term by it. A host that does
 so should set `shadow_far_direct` 0 to switch the fog pass's surface subtraction off. Not built here: the library has no material of its own.
 
+## Surface term at full resolution (`clouds.shadow_far_full_res`)
+
+The surface term above is a colour subtraction per half-resolution texel, from the scene colour at the texel's pixel. Two faults follow. At a ridge or a
+cloud edge the texel's colour is not the colour of the full-resolution pixel it is spread onto, so the subtraction can take away more than the pixel holds:
+black and red fringes. And on far ground seen at a grazing angle neighbouring texels are more than 5 % apart in depth, so the composite's same-surface
+weights pick one texel and a shadow edge steps with the texel grid (4-8 px). With `shadow_far_full_res` true the march leaves the surface term out and the
+composite (`fog.wesl` `far_full`) applies it per full-resolution pixel from that pixel's own depth, as a share of the pixel's own colour: the
+premultiplied output is `rgb + share * a_ap * (1 - a)` with alpha `1 - (1 - a)(1 - share)`, which is `dst - share * (dst - a_ap)` over the fog
+without reading the destination, so it cannot go negative. Clouds in front of the surface mask the share as in the march (the composite reads the cloud
+front depth at binding 10). Default false = the subtraction above. Not carried: the march's scale by final / opaque (glass in front of the surface).
+
 ## Gate
 
 G69 (tests/look.rs), `--mountains`, pose `mtn_west`, 16 h, coverage 0.4. Far band (terrain 15-60 km away, from a march against the
@@ -52,3 +63,8 @@ terrain): luma variance higher with the far cookie on than off by more than 3 x 
 near band (< 8 km) bit-identical; red arms: the far cookie drawn but unread (`shadow_far_direct=0`, `sky.cloud_shafts=false`; gain ~0) and `shadow_far_blend=0.5` (the fade reaches the near band).
 Cost gate owed (docs/handover.md): one band (1/8 of 512^2) per frame of the shadow shader, half the near cookie's work per frame at the same
 texel count (its cycle is 8 frames, the near one's 4); not measured (shared machine).
+
+G72 (tests/look.rs), `--mountains`, pose `mtn_west`, 14 h, coverage 0.4, 1600x900, preset E mode 0 without `air_scale_far_m`: pure-black pixels, orange pixels and
+pixels taken from more than 30 levels above the off arm to under 16 within 2 px of a depth discontinuity, each no more than the off arm's plus a floor from three
+jitter patterns; and the surface darkening nearer a full-resolution march's than the half-resolution path's by more than that floor. Red arm: the half-resolution
+path (`shadow_far_full_res` false).

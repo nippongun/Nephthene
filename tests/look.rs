@@ -20,6 +20,7 @@
 //! G68: the high layer's parallax: with the camera 2 km to the side, its image shifts less than the cumulus's, as its height demands.
 //! G69: `clouds.shadow_far_m` puts cloud shadows on far terrain: the luma variance of the terrain band 15-60 km away is higher with the far cookie on, beyond the jitter-pattern floor; the band under 8 km is bit-identical.
 //! G70: `clouds.look.air_scale_far_m` gives far clouds their haze back under a small `air_scale`: the high-pass noise of the far band (cloud depth over 20 km) is lower than with `air_scale` at every distance, beyond the jitter-pattern spread; the near bases do not move.
+//! G72: `clouds.shadow_far_full_res` takes the far shadow's ridge artefacts away: no more pure-black, orange or ridge-darkened pixels than with the far cookie off, and no more stair-stepping of its edges than a march at full resolution, each beyond the jitter-pattern floor.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -1124,4 +1125,121 @@ fn g71_high_gain_keeps_the_sheet_from_clipping() {
         }
     }
     finish("G71", f);
+}
+
+/// G72: far shadows on the ridges. `--mountains`, pose mtn_west, 14 h, coverage 0.4, 1600x900, preset E mode 0 (`G70_E`) as it stood before
+/// `air_scale_far_m` (that knob gives the far cloud its haze back and hides the artefacts; here it is off), storms, ground fog and rays off. The far
+/// cookie (`shadow_far_m` 80000) is on in every arm but the off arm. The two sampling paths of the far shadow on a surface: `shadow_far_full_res` false
+/// (the fog march subtracts a share of the scene colour per half-resolution texel; the red arm) and true (the composite takes the share off the
+/// pixel's own colour from its own depth).
+/// Metrics, per frame: (1) pure-black pixels (0, 0, 0); (2) orange pixels (r > 200, g < 150, b < 80); (3) ridge-line crushing: pixels within 2 px of a depth
+/// discontinuity (a pixel whose 4-neighbour is terrain where it is sky or the reverse, or is more than 3 times as far or near; the depth from a march
+/// against `terrain::mountains()` as G69) that the far shadow takes from more than 30 levels above the off arm's same pixel to under 16 (largest channel);
+/// (4) stair-stepping: the mean absolute difference, over the far terrain band (8-60 km, 8 px from any silhouette), between the surface darkening (the off
+/// frame's luma minus this frame's, plus 128; the air's shadow off, `sky.cloud_shafts` false, in all these frames) and the same darkening from a reference:
+/// the red arm's path with the fog march at full resolution (`ground_fog.render_scale` 1), which has no half-resolution texel to step with.
+/// Floors, from three `resolve.jitter_step` patterns (0.618034 / 0.7 / 0.382), never a repeat of one: for (1) and (2) the spread (max - min) of the off
+/// arm's count; for (3) the largest count of band pixels that one off pattern takes from more than 30 levels above another to under 16; for (4) the largest
+/// difference between the reference's darkening at one pattern and at another.
+/// Budgets: (1), (2) on <= off + floor, at each pattern; (3) on <= floor (the off arm is the reference: it has 0); (4) the far shadow's difference from the
+/// reference is smaller than the half-resolution path's by more than the floor, at each pattern. Reason: the far shadow may not add an artefact to a frame
+/// that has none, nor step its edges where a full-resolution march would not.
+/// Red arm: `shadow_far_full_res` false at the default render scale (the half-resolution path), pattern 1: it must fail (1) or (3), and its difference
+/// from the reference in (4) must be beyond the floor (the stair-step is visible above the pattern noise). The orange count (2) is 0 in every arm of this
+/// scene, so its budget cannot fail here.
+fn shot72(label: &str, step: &str, sets: &[&str]) -> RgbImage {
+    let st = format!("resolve.jitter_step={step}");
+    let mut a = vec!["--mountains", "--hour", "14.0", "--size", "1600x900", "--timeout", "900", "--settle", "200", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false",
+        "--set", "rays.enabled=false", "--set", "clouds.coverage_override=0.4", "--set", &st];
+    for s in G70_E.iter().filter(|s| !s.starts_with("clouds.shadow_far_m")).chain(sets) { a.extend(["--set", *s]); }
+    read(&shoot(label, "mtn_west", &a), "mtn_west")
+}
+
+fn black72(im: &RgbImage) -> usize { im.pixels().filter(|p| p.0 == [0, 0, 0]).count() }
+
+fn orange72(im: &RgbImage) -> usize { im.pixels().filter(|p| p[0] > 200 && p[1] < 150 && p[2] < 80).count() }
+
+/// Pixels within `r` px of a depth discontinuity of `depth` (see G72).
+fn ridge_band72(depth: &[Option<f32>], (w, h): (i32, i32), r: i32) -> Vec<bool> {
+    // ponytail: a ridge in front of ground more than 3 times as far is a discontinuity; a silhouette against sky is the other kind.
+    let jump = |a: Option<f32>, b: Option<f32>| match (a, b) { (Some(p), Some(q)) => p.max(q) > 3.0 * p.min(q), (None, None) => false, _ => true };
+    let edge: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
+        let d = depth[(y * w + x) as usize];
+        [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(i, j)| { let (xx, yy) = (x + i, y + j); xx >= 0 && yy >= 0 && xx < w && yy < h && jump(d, depth[(yy * w + xx) as usize]) })
+    }).collect();
+    (0..h).flat_map(|y| (0..w).map(move |x| (x, y)))
+        .map(|(x, y)| (-r..=r).any(|j| (-r..=r).any(|i| { let (xx, yy) = (x + i, y + j); xx >= 0 && yy >= 0 && xx < w && yy < h && edge[(yy * w + xx) as usize] }))).collect()
+}
+
+/// Pixels of `band` that `on` takes from more than 30 levels above `off` (largest channel) to under 16: crushed to black, as a colour subtraction does
+/// when it takes away more than the pixel holds. (16 is a sixteenth of full scale: a lit ridge is never that dark, and the far cookie keeps a fifth of the light.)
+fn crushed72(on: &RgbImage, off: &RgbImage, band: &[bool]) -> usize {
+    // ponytail: 30 levels is the drop that reads as a line and 16 the near-black it ends at (a sixteenth of full scale); a host's tolerance would be a knob.
+    let top = |p: &image::Rgb<u8>| p.0.iter().copied().max().unwrap() as i32;
+    on.pixels().zip(off.pixels()).zip(band).filter(|((p, q), b)| **b && top(q) - top(p) > 30 && top(p) < 16).count()
+}
+
+/// The darkening as a grey image: off luma minus this frame's luma, plus 128.
+fn dark_img72(on: &RgbImage, off: &RgbImage) -> RgbImage {
+    let mut im = RgbImage::new(on.width(), on.height());
+    for (x, y, p) in im.enumerate_pixels_mut() {
+        let v = (128.0 + luma(off.get_pixel(x, y)) - luma(on.get_pixel(x, y))).clamp(0.0, 255.0).round() as u8;
+        *p = image::Rgb([v, v, v]);
+    }
+    im
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g72_far_shadows_leave_no_ridge_artefacts() {
+    let (w, h) = (1600u32, 900u32);
+    let dims = (w as i32, h as i32);
+    let depth = terrain_depth(w, h);
+    let ridge = ridge_band72(&depth, dims, 2);
+    // The far shadow's own ground: 8-60 km (the fade starts at 8 km), 8 px from any silhouette (where cloud and terrain meet the pixel is a mix of both).
+    let wide = ridge_band72(&depth, dims, 8);
+    let far: Vec<bool> = band69(&depth, dims, 8000.0, 60000.0).iter().zip(&wide).map(|(a, b)| *a && !*b).collect();
+    let (nr, nf) = (ridge.iter().filter(|b| **b).count(), far.iter().filter(|b| **b).count());
+    let far_m = "clouds.shadow_far_m=80000";
+    let full = [far_m, "clouds.shadow_far_full_res=true"];
+    let old = [far_m];
+    let refm = [far_m, "ground_fog.render_scale=1.0"];
+    let off: Vec<RgbImage> = G58_STEPS.iter().enumerate().map(|(i, st)| shot72(&format!("g72_off{i}"), st, &[])).collect();
+    let on: Vec<RgbImage> = G58_STEPS.iter().enumerate().map(|(i, st)| shot72(&format!("g72_on{i}"), st, &full)).collect();
+    let red = shot72("g72_red", G58_STEPS[1], &old);
+    // The stair-step arms take the air's shadow away (`sky.cloud_shafts` false) so the darkening is the surface term alone.
+    let surf = |label: &str, i: usize, sets: &[&str]| shot72(&format!("g72_{label}{i}"), G58_STEPS[i], &[&["sky.cloud_shafts=false"][..], sets].concat());
+    let s_off: Vec<RgbImage> = (0..3).map(|i| surf("soff", i, &[])).collect();
+    let s_on_im: Vec<RgbImage> = (0..3).map(|i| surf("son", i, &full)).collect();
+    let reference: Vec<RgbImage> = (0..3).map(|i| surf("sref", i, &refm)).collect();
+    let s_old: Vec<RgbImage> = (0..3).map(|i| surf("sold", i, &old)).collect();
+
+    let spread_u = |v: &[usize]| v.iter().max().unwrap() - v.iter().min().unwrap();
+    let (b_off, o_off): (Vec<usize>, Vec<usize>) = (off.iter().map(black72).collect(), off.iter().map(orange72).collect());
+    let (b_on, o_on): (Vec<usize>, Vec<usize>) = (on.iter().map(black72).collect(), on.iter().map(orange72).collect());
+    let (b_floor, o_floor) = (spread_u(&b_off), spread_u(&o_off));
+    let r_floor = (0..3).flat_map(|i| (0..3).filter(move |j| *j != i).map(move |j| (i, j))).map(|(i, j)| crushed72(&off[j], &off[i], &ridge)).max().unwrap();
+    let r_on: Vec<usize> = (0..3).map(|i| crushed72(&on[i], &off[i], &ridge)).collect();
+    // Stair-step: how far the surface darkening is from the reference's, over the far band (mean |difference| of the grey images).
+    let dark: Vec<RgbImage> = (0..3).map(|i| dark_img72(&reference[i], &s_off[i])).collect();
+    let err = |a: &RgbImage, o: &RgbImage, i: usize| mean_abs_diff(&dark_img72(a, o), &dark[i], &far);
+    let s_floor = (0..3).flat_map(|i| (0..3).filter(move |j| *j != i).map(move |j| (i, j))).map(|(i, j)| mean_abs_diff(&dark[j], &dark[i], &far)).fold(0.0f32, f32::max);
+    let s_on: Vec<f32> = (0..3).map(|i| err(&s_on_im[i], &s_off[i], i)).collect();
+    let s_red: Vec<f32> = (0..3).map(|i| err(&s_old[i], &s_off[i], i)).collect();
+    let (b_red, o_red, r_red) = (black72(&red), orange72(&red), crushed72(&red, &off[1], &ridge));
+
+    println!("G72 ridge band {nr} px, far band {nf} px");
+    println!("G72 black px off {b_off:?} (floor {b_floor}), far shadow {b_on:?}; red arm {b_red}");
+    println!("G72 orange px off {o_off:?} (floor {o_floor}), far shadow {o_on:?}; red arm {o_red}");
+    println!("G72 ridge crushed px (> 30 levels above off to < 16): off patterns vs each other floor {r_floor}, far shadow {r_on:?}; red arm {r_red}");
+    println!("G72 stair-step: mean |darkening - full-res reference's| over the far band: floor (reference pattern vs pattern) {s_floor:.3}, far shadow {s_on:.3?}, red arm {s_red:.3?}");
+    let mut f = vec![];
+    if nr < 2000 || nf < 5000 { f.push(format!("bands too small: ridge {nr}, far {nf}")); }
+    if (0..3).any(|i| b_on[i] > b_off[i] + b_floor) { f.push(format!("black px {b_on:?} beyond off {b_off:?} + floor {b_floor}")); }
+    if (0..3).any(|i| o_on[i] > o_off[i] + o_floor) { f.push(format!("orange px {o_on:?} beyond off {o_off:?} + floor {o_floor}")); }
+    if r_on.iter().any(|r| *r > r_floor) { f.push(format!("ridge crushed px {r_on:?} beyond floor {r_floor}")); }
+    if (0..3).any(|i| s_on[i] + s_floor > s_red[i]) { f.push(format!("the darkening is not nearer the full-res reference than the half-resolution path's by the floor {s_floor:.3}: {s_on:.3?} vs {s_red:.3?}")); }
+    if b_red <= b_off[1] + b_floor && r_red <= r_floor { f.push(format!("red arm (half-resolution sampling) passes both the black ({b_red}) and the ridge ({r_red}) budgets; the gate cannot fail")); }
+    if s_red.iter().any(|e| *e <= s_floor) { f.push(format!("red arm stays within the pattern floor of the reference: {s_red:.3?} <= {s_floor:.3}; the stair-step check cannot fail")); }
+    finish("G72", f);
 }
