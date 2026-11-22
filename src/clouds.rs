@@ -185,6 +185,7 @@ pub(crate) fn drive(
     let h = &wx.cfg.clouds.high;
     (m.gpu.high_on, m.gpu.high_alt, m.gpu.high_tile, m.gpu.high_cover) = (h.enabled as u32, h.alt_m, h.tile_m.max(1.0), h.coverage);
     (m.gpu.high_od, m.gpu.high_wind, m.gpu.high_mode, m.gpu.high_stretch) = (h.optical_depth, h.wind_scale, h.mode, h.stretch.max(1.0));
+    (m.gpu.high_gain, m.gpu.high_width, m.gpu.high_soft) = (h.gain, h.streak_width.max(0.01), h.edge_soft.max(0.01));
     // The layer's base and top now (clouds.layer_cycle; clouds.bottom_m, clouds.top_m when it is off).
     (m.gpu.bottom, m.gpu.top) = (wx.cloud_layer[0], wx.cloud_layer[1]);
     // The clouds read the advected map (map.static_gpu, the test red arm, keeps the unshifted one).

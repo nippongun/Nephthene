@@ -179,6 +179,10 @@ struct Clouds {
     high_stretch: f32,
     // clouds.look.air_scale_far_m: distance (m) at which the in-scatter scale is back to 1 (0 = air_scale at every distance).
     air_scale_far_m: f32,
+    // clouds.high: gain on the sun's and moon's light, streak width across the wind, density ramp width.
+    high_gain: f32,
+    high_width: f32,
+    high_soft: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).

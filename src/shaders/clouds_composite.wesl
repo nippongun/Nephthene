@@ -37,7 +37,7 @@ fn sphere(o: vec3<f32>, d: vec3<f32>, r: f32) -> vec2<f32> {
 // The high cloud layer (clouds.high): one thin sheet on the shell at high_alt, its light as exposed colour for the ray `d`.
 // Single scattering with the cumulus's phase: the sun's and moon's colour through the transmittance LUT to the shell, plus half the sky ambient
 // (the cumulus's own ambient weight), times the sheet's opacity 1 - exp(-od), then the air between the eye and the shell. It is evaluated here, at full
-// resolution and without the march's jitter, and added behind the cumulus: its light times what the cumulus lets through.
+// resolution and without the march's jitter, and added behind the cumulus: its light times what the cumulus lets through. The sun's light is scaled by clouds.high.gain, not the cumulus's light_gain.
 // ponytail: no shadow on the ground or on the cumulus, and no self-shadowing or multiple scattering in the sheet (it is thin); upgrade: carry
 // the sheet's opacity into the shadow cookie (clouds_shadow.wesl) and into the cumulus's light march (clouds_march.wesl `body_light`).
 fn high_layer(d: vec3<f32>) -> vec3<f32> {
@@ -56,11 +56,12 @@ fn high_layer(d: vec3<f32>) -> vec3<f32> {
     let n = vec2(-w.y, w.x);
     let q = view.world_position.xz + p.xz + u.wind * u.high_wind;
     let s = mix(u.high_stretch, 1.0, u.high_mode);
-    let uv = (w * (dot(q, w) / s) + n * dot(q, n)) / u.high_tile;
+    let wd = mix(u.high_width, 1.0, u.high_mode);
+    let uv = (w * (dot(q, w) / s) + n * (dot(q, n) / wd)) / u.high_tile;
     let f = textureSampleLevel(high_tex, high_sampler, uv, 0.0).rg;
     // The field is uniform on 0..1, so its top `coverage` share is cloud.
-    // ponytail: the 0.5 ramp width (a crisp edge) and the 0.1 floor on cos(zenith) (the sheet's slant path stops growing near the horizon) are look shaping, untuned.
-    let dens = smoothstep(0.0, 0.5, saturate((mix(f.r, f.g, u.high_mode) - (1.0 - u.high_cover)) / max(u.high_cover, 1e-3)));
+    // ponytail: the 0.1 floor on cos(zenith) (the sheet's slant path stops growing near the horizon) is look shaping, untuned; the ramp width is clouds.high.edge_soft.
+    let dens = smoothstep(0.0, u.high_soft, saturate((mix(f.r, f.g, u.high_mode) - (1.0 - u.high_cover)) / max(u.high_cover, 1e-3)));
     let a = 1.0 - exp(-u.high_od * dens / max(dot(d, p / rh), 0.1));
     if a <= 0.0 { return vec3(0.0); }
     var sd = vec3(0.0);
@@ -74,7 +75,7 @@ fn high_layer(d: vec3<f32>) -> vec3<f32> {
     }
     l_top *= 0.2;
     let t_air = air_segment(re, dot(d, o / re), t, u.air_guard);
-    return (sd * u.light_gain + 0.5 * l_top * u.ambient_scale) * a * t_air * view.exposure;
+    return (sd * u.high_gain + 0.5 * l_top * u.ambient_scale) * a * t_air * view.exposure;
 }
 
 // The cloud plus the lightning light: additive, alpha unchanged (layout_pins checks this form).

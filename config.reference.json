@@ -292,7 +292,10 @@
       "optical_depth": 0.3,
       "wind_scale": 1.0,
       "mode": 0.0,
-      "stretch": 4.0
+      "stretch": 8.0,
+      "gain": 1.0,
+      "streak_width": 0.5,
+      "edge_soft": 0.9
     },
     "layer_cycle": {
       "enabled": false,

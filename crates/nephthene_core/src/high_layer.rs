@@ -1,6 +1,6 @@
 //! The high cloud layer's tile (clouds.high): one tileable 2D field with two channels, built once at startup from the stdlib.
-//! R is the cirrus field, fractal value noise (the shader stretches it along the wind into streaks); G is the altocumulus field,
-//! cellular (inverted Worley, billows). Each channel is rank-equalised to uniform 0..1, so coverage c covers a fraction c of the sky.
+//! R is the cirrus field, domain-warped fractal value noise with a ridged term (the shader stretches it along the wind into fibres); G is the
+//! altocumulus field, soft cellular domes (Worley) at two cell sizes with a faint row ripple. Each channel is rank-equalised to uniform 0..1, so coverage c covers a fraction c of the sky.
 
 fn hash(x: i32, y: i32, salt: u32) -> u32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ salt.wrapping_mul(0xC2B2_AE3D);
@@ -47,11 +47,31 @@ pub fn field(res: u32) -> Vec<u8> {
     let (mut cirrus, mut cells) = (vec![0.0f32; n], vec![0.0f32; n]);
     for i in 0..n {
         let p = [(i as u32 % res) as f32 / res as f32, (i as u32 / res) as f32 / res as f32];
-        // ponytail: 5 octaves from 4 cells (gain 0.5, lacunarity 2) and 16 + 32 cell Worley at 0.7 / 0.3: the field's look, fixed. Lift into config if a host needs another scale mix.
-        let (mut a, mut w) = (0.0, 0.0);
-        for o in 0..5 { let g = 0.5f32.powi(o); a += g * value(p, 4 << o, 11 + o as u32); w += g; }
-        cirrus[i] = a / w;
-        cells[i] = 1.0 - (0.7 * worley(p, 16, 31) + 0.3 * worley(p, 32, 37));
+        // Cirrus: the position is pushed by a slow value-noise vector (domain warp: the streaks curl and fork), then 5 octaves from 8 cells (gain 0.5,
+        // lacunarity 2) give the fine grain the shader's stretch turns into fibres; a ridged copy (thin bright creases) takes 40% of the mix.
+        // ponytail: warp 0.06 of the tile, 8 base cells, 5 octaves, ridge share 0.4, fixed: the field's look. Lift into config if a host needs another mix.
+        let wp = [p[0] + 0.06 * (value(p, 3, 51) - 0.5), p[1] + 0.06 * (value(p, 3, 52) - 0.5)];
+        let (mut a, mut r, mut w) = (0.0, 0.0, 0.0);
+        for o in 0..5 {
+            let g = 0.5f32.powi(o);
+            let v = value(wp, 8 << o, 11 + o as u32);
+            a += g * v; r += g * (1.0 - (2.0 * v - 1.0).abs()); w += g;
+        }
+        cirrus[i] = 0.6 * a / w + 0.4 * r / w;
+        // Altocumulus: soft domes (a smoothstep of the distance to the nearest feature point: flat top, no spike, flat edge) at two cell sizes (16 and 28
+        // cells) that a slow value noise swaps between patch by patch, on a position bent by a slow warp; the domes are wide enough to run together into
+        // clusters, a row ripple (12 rows, wandering with the same noise) takes the field toward a mackerel pattern, and a 24 / 48-cell value noise wobbles each
+        // cell's outline and gaps the rows, so the cells are neither a regular grid of dots nor spiked.
+        // ponytail: 16 / 28 cells, dome radius 1.1 cell, warp 0.1, row ripple 12 rows at 50%, wobble 24 / 48 cells at 60%: fixed look, untuned.
+        let cp = [p[0] + 0.1 * (value(p, 3, 53) - 0.5), p[1] + 0.1 * (value(p, 3, 54) - 0.5)];
+        let dome = |d: f32| { let c = (1.0 - d / 1.1).max(0.0); c * c * (3.0 - 2.0 * c) };
+        let patch = value(p, 3, 55);
+        let sel = (patch * 3.0 - 1.0).clamp(0.0, 1.0);
+        let big = dome(worley(cp, 16, 31));
+        let small = dome(worley(cp, 28, 37));
+        let rows = 0.5 + 0.5 * (std::f32::consts::TAU * (12.0 * cp[1] + 1.5 * value(p, 3, 56))).sin();
+        let wobble = 0.6 * value(cp, 24, 57) + 0.4 * value(cp, 48, 58);
+        cells[i] = (big + (small - big) * sel) * (0.5 + 0.5 * rows) * (0.4 + wobble);
     }
     equalise(&mut cirrus);
     equalise(&mut cells);

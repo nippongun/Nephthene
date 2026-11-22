@@ -1076,3 +1076,52 @@ fn g70_air_scale_far_m_keeps_the_haze_on_far_clouds() {
     if d_red <= nfloor { f.push(format!("near red arm stays within the floor: {d_red:.3} <= {nfloor:.3}; the near check cannot fail")); }
     finish("G70", f);
 }
+
+/// G71: the high layer's own light gain keeps the sheet from blowing out. Preset E of docs/plans/cloud_look_3.md without its high layer (`G70_E` minus the
+/// `clouds.high.*` entries) against the same with the layer on, both modes (cirrus streaks, altocumulus cells), at sky_up 12 h and sky_west 17.6 h,
+/// coverage 0.4, 960x540, `clouds.high.coverage` 0.5, `optical_depth` 0.8 as E has them, the layer's `gain` 0.1 (a host's pick; the default 1 puts the sheet's forward lobe over the sun at 8-bit white).
+/// Metric: pixels with a channel >= 254 (clipped), outside the sun disc's window (the bounding box of the clipped pixels of a clear-sky frame, 30 px wider
+/// each side). Floor: the spread (max - min) of that count over the layer-off frames of the three jitter patterns (`resolve.jitter_step`). Budget: at
+/// each pattern the layer-on count is at most the layer-off count of the same pattern plus that floor: a thin sheet must not add clipped pixels beyond what
+/// the pattern noise moves. Reason: the sheet is thin (optical depth 0.8) and lit by the sun's light, which before its own gain was scaled by the
+/// cumulus's `light_gain` 8, so the sheet clipped to pure white.
+/// Red arm: the mechanism absent, `clouds.high.gain` 8 (the old `light_gain` on the sheet), mode 0 and 1, pattern 2, at both poses: the count must exceed
+/// the same budget.
+fn shot71(label: &str, pose: &str, hour: &str, step: &str, cover: &str, sets: &[&str]) -> RgbImage {
+    let (st, cv) = (format!("resolve.jitter_step={step}"), format!("clouds.coverage_override={cover}"));
+    let mut a = vec!["--hour", hour, "--size", "960x540", "--timeout", "900", "--settle", "200", "--set", "storms.enabled=false", "--set", "ground_fog.enabled=false",
+        "--set", "rays.enabled=false", "--set", &st, "--set", &cv];
+    for s in G70_E.iter().filter(|s| !s.starts_with("clouds.high.")).chain(sets) { a.extend(["--set", *s]); }
+    read(&shoot(label, pose, &a), pose)
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g71_high_gain_keeps_the_sheet_from_clipping() {
+    const HIGH: [&str; 4] = ["clouds.high.enabled=true", "clouds.high.coverage=0.5", "clouds.high.optical_depth=0.8", "clouds.high.gain=0.1"];
+    let with = |mode: &str, extra: &[&str]| -> Vec<String> { HIGH.iter().map(|s| s.to_string()).chain([format!("clouds.high.mode={mode}")]).chain(extra.iter().map(|s| s.to_string())).collect() };
+    let mut f = vec![];
+    for (pose, hour) in [("sky_up", "12.0"), ("sky_west", "17.6")] {
+        let clear = shot71(&format!("g71_{pose}_clear"), pose, hour, G58_STEPS[0], "0.0", &[]);
+        let disc = white(&clear);
+        let (x0, x1) = (disc.iter().map(|p| p.0).min().unwrap_or(u32::MAX), disc.iter().map(|p| p.0).max().unwrap_or(0));
+        let (y0, y1) = (disc.iter().map(|p| p.1).min().unwrap_or(u32::MAX), disc.iter().map(|p| p.1).max().unwrap_or(0));
+        let count = |im: &RgbImage| im.enumerate_pixels().filter(|(x, y, p)| p.0.iter().any(|c| *c >= G62_SAT)
+            && !(!disc.is_empty() && *x + 30 >= x0 && *x <= x1 + 30 && *y + 30 >= y0 && *y <= y1 + 30) && p.0.len() == 3).count();
+        let off: Vec<usize> = G58_STEPS.iter().enumerate().map(|(i, st)| count(&shot71(&format!("g71_{pose}_off{i}"), pose, hour, st, "0.4", &[]))).collect();
+        let floor = off.iter().max().unwrap() - off.iter().min().unwrap();
+        for mode in ["0", "1"] {
+            let sets = with(mode, &[]);
+            let sets: Vec<&str> = sets.iter().map(|s| s.as_str()).collect();
+            let on: Vec<usize> = G58_STEPS.iter().enumerate().map(|(i, st)| count(&shot71(&format!("g71_{pose}_m{mode}_{i}"), pose, hour, st, "0.4", &sets))).collect();
+            let sets_red = with(mode, &["clouds.high.gain=8"]);
+            let sets_red: Vec<&str> = sets_red.iter().map(|s| s.as_str()).collect();
+            let red = count(&shot71(&format!("g71_{pose}_m{mode}_red"), pose, hour, G58_STEPS[2], "0.4", &sets_red));
+            let budget = off[2] + floor;
+            println!("G71 {pose} {hour} h mode {mode}: clipped px (sun window {x0}..{x1} x {y0}..{y1} excluded) off {off:?} (floor = spread {floor}), layer on {on:?}, budget on <= off + floor per pattern; red arm (gain 8, pattern 2) {red} vs budget {budget}");
+            if (0..3).any(|i| on[i] > off[i] + floor) { f.push(format!("{pose} mode {mode}: the layer adds clipped pixels: on {on:?} vs off {off:?} + floor {floor}")); }
+            if red <= budget { f.push(format!("{pose} mode {mode}: the red arm (gain 8) stays within the budget: {red} <= {budget}; the gate cannot fail")); }
+        }
+    }
+    finish("G71", f);
+}

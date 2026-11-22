@@ -11,6 +11,8 @@ Branch `clouds/overhaul`. No code changed: E is preset D plus this wave's knobs,
 
 **E mode 1** is the same with `--set clouds.high.mode=1` in place of `clouds.high.mode=0`. The two differ only in the high layer.
 
+**Later change to the high layer** (docs/plans/high_layer.md): the sheet has its own `clouds.high.gain` (default 1) instead of the cumulus's `light_gain` 8, finer fibre cirrus and soft-celled altocumulus (new fields, new defaults for `stretch` 8, `streak_width` 0.5, `edge_soft` 0.9). The measures below were taken with the first version (light_gain 8 on the sheet, which clipped); add `--set clouds.high.gain=0.1` for a sheet that does not clip (gate G71).
+
 E against D (D's 20 sets stay as in `cloud_look_2.md`): `air_scale` 0.1, `noise.mips`, `shadow_far_m` 80000, `formation.type_var` 0.4, `far_lod.enabled`,
 `high.enabled` with `coverage` 0.5 and `optical_depth` 0.8 (the defaults 0.3 / 0.3 gave only faint streaks; 0.6 / 1.5 covered the blue). Picked by eye:
 - `air_scale`, by the darkest 5 % of opaque cloud at sky_up 12 h 0.7 (RGB, blue minus red): 0 gives 15, 14, 12 (-3.2, slightly warm); **0.1** gives 19, 19, 21 (+2.1); 0.15 gives 21, 21, 25 (+4.3); 0.25 gives 23, 25, 32 (+9.0); 0.5 gives 30, 34, 49 (+18.6). 0.1 is the value that reads neutral grey and near-black.

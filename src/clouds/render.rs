@@ -132,6 +132,8 @@ pub struct CloudGpu {
     pub high_od: f32, pub high_wind: f32, pub high_mode: f32, pub high_stretch: f32,
     /// clouds.look.air_scale_far_m: distance (m) at which the in-scatter scale is back to 1 (0 = air_scale at every distance). See clouds_march.wesl.
     pub air_scale_far_m: f32,
+    /// clouds.high: gain on the sun's and moon's light, streak width across the wind, density ramp width. See clouds_composite.wesl `high_layer`.
+    pub high_gain: f32, pub high_width: f32, pub high_soft: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
