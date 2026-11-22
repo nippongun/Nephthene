@@ -98,6 +98,6 @@ The default's blue-red of the mids is +13 to +23 and its sat px are 0 everywhere
 - **Far band.** Hp std 1.4-3.4 in F (D at 2.7, default 0.3-0.8): the cells of far cloud are still crisper than the default's. The floor is 0.2.
 - **High layer.** F's gain 0.1 leaves the layer faint away from the sun (10-20 levels over the blue); with the sun behind it the forward lobe shows the fibres. Mode 1 (altocumulus) was not rendered in F.
 - **Terrain.** On `--terrain` sky_west 16 h the valley mesh fills the band, so no far cloud shadow can be read there; the far-band hp of that row (7.8) is the ground's, the default's is 5.95.
-- **F-lite** was compared by picture and the table only; its cost against F is not measured (cost gates are owed on an idle machine, `docs/handover.md`).
+- **F-lite** was compared by picture and the table only; cost at 1080p (`cost_clouds_presets`, shafts off): defaults 6.087 ms, F 9.922 (+3.836 +- 0.185), F-lite 7.320 (+1.234 +- 0.212), F-lite minus F -2.602 +- 0.086.
 - **No gate.** This sheet changes no code and adds no knob, so there is no gate and no red arm; the measures above are one render per cell except the three-pattern floor on the far band.
 - Pixel identity with every new knob off against e1c2da0 (`env -u CARGO_BUILD_BUILD_DIR`, base in /tmp/neph_base_w2, 1600x900, `--settle 200`): 0 differing pixels at sky_east 16 h coverage 0.5, sky_west 16 h 0.7, sky_up 12 h 0.5, and with no coverage override sky_up 12 h, sky_west 16 h, `--terrain` sky_west 16 h, `--mountains` mtn_west 14 h.
