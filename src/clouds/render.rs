@@ -134,6 +134,8 @@ pub struct CloudGpu {
     pub air_scale_far_m: f32,
     /// clouds.high: gain on the sun's and moon's light, streak width across the wind, density ramp width. See clouds_composite.wesl `high_layer`.
     pub high_gain: f32, pub high_width: f32, pub high_soft: f32,
+    /// clouds.column_taper: the column cap's fall per layer depth away from the reference level (0 = same cap at every height). See clouds_common.wesl `density2_at`.
+    pub column_taper: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.

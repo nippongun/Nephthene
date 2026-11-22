@@ -9,6 +9,8 @@
 //! the resolve only spread opacity, they do not change its mean.
 //! Green arm: `clouds.column_cover=true` (off by default). Red arm: `clouds.column_cover=false` thresholds every voxel of the 3D base shape on its own (the old rule): a column through the
 //! layer crosses several unrelated noise cells, so about twice the asked share of columns holds cloud.
+//! G74: `clouds.column_taper` (the column cap leans away from the reference level) keeps G51's fraction. G75: with it the cloud opacity of a
+//! turn has no more vertical edges than `column_cover` off, beyond a jitter-pattern floor; red arm the cap at taper 0.
 //! G52: the cover cycle (`map.cover_cycle`) moves the map's coverage with the clock: the same probe over a uniform map, at three hours
 //! of a table that asks for three swept coverages, reads each hour's own. Red arm: `map.cover_cycle.enabled=false` (the map as it is
 //! at every hour). Both arms set `clouds.column_cover=true`, the rule the sweep is read against. A coverage override is taken as given, cycle or not.
@@ -126,4 +128,124 @@ fn g52_cover_cycle_moves_the_coverage_with_the_clock() {
     if decode(fixed, &sweep) != 0.3 { f.push(format!("the override 0.3 reads {fixed:.3} under the cycle: the cycle scaled it")); }
     if wrong(&red).is_empty() { f.push("red arm reads the table too: the gate cannot fail".into()); }
     finish("G52", f);
+}
+
+/// `clouds.column_taper` for the two gates below. Suggested value, untuned: 1.5 rounds the footprints in the picture; 0 is today's cap.
+const TAPER: &str = "clouds.column_taper=1.5";
+
+#[test]
+#[ignore = "manual gate"]
+fn g74_column_taper_keeps_the_vertical_cloud_fraction() {
+    // G51's sweep and allowance with `column_taper` on: the taper changes the cap only away from the reference level, the level that
+    // decides a column, so a view straight up reads the same fraction. Red arm: `column_cover=false` with the same taper, the column
+    // rule absent (the taper is inert): it reads G51's red values and must decode wrongly.
+    let sweep = [0.0f32, 0.11, 0.3, 0.6, 1.0];
+    let arm = |tag: &str, sets: &[&str]| -> Vec<(f32, f32)> { sweep.iter().map(|&c| zenith(&format!("g74_{tag}_{c}"), c, sets)).collect() };
+    let cap = arm("cap", &["clouds.column_cover=true"]);
+    let on = arm("on", &["clouds.column_cover=true", TAPER]);
+    let red = arm("red", &["clouds.column_cover=false", TAPER]);
+    let row = |v: &[(f32, f32)]| v.iter().zip(sweep).map(|((f, _), c)| format!("{c} -> {f:.3}")).collect::<Vec<_>>().join(", ");
+    println!("G74 vertical cloud fraction by coverage: cap {}; taper on {}; red arm (column_cover false) {}", row(&cap), row(&on), row(&red));
+    let wrong = |v: &[(f32, f32)]| v.iter().zip(sweep).filter(|((f, _), c)| decode(*f, &sweep) != *c).map(|((f, _), c)| format!("{c} reads {f:.3}")).collect::<Vec<_>>();
+    let mut f = vec![];
+    if !wrong(&on).is_empty() { f.push(format!("fraction nearer to another swept coverage: {}", wrong(&on).join(", "))); }
+    if on.windows(2).any(|w| w[1].0 <= w[0].0) { f.push("fraction does not rise with coverage".into()); }
+    if wrong(&red).is_empty() { f.push("red arm decodes every coverage too: the gate cannot fail".into()); }
+    finish("G74", f);
+}
+
+/// The share of strong horizontal gradients of an alpha image that sit on long, nearly vertical edges, and the number of gradient
+/// ridge pixels. The image is the opacity probe (cloud light on dark), top 80% (sky rows). Smooth with a Gaussian, take the
+/// gradient, keep the ridge of |gx| along x where it is strong; a ridge pixel is vertical when |gy| <= TILT |gx|; a connected run of
+/// vertical ridge pixels (8-neighbours) at least `LONG` rows tall counts. A rounded cloud is vertical only near its sides, over a
+/// stretch short against its radius; a wall is vertical over the cloud's depth.
+fn vertical_edge_share(im: &image::RgbImage) -> (f32, usize) {
+    // ponytail: measure constants, not look values. SIGMA smooths the 2-px dither and the march grain; STRONG is the share of the frame's
+    // span (clear to opaque) that a pixel's gradient must reach (a soft edge of 50 px still passes); TILT 0.3 is an edge within 17 deg of
+    // vertical; LONG 32 rows is 1 % of the 2880 px frame. Upgrade path: sweep them if a pose with other cloud sizes is gated.
+    const SIGMA: f32 = 2.0; const STRONG: f32 = 0.02; const TILT: f32 = 0.3; const LONG: usize = 32;
+    let (w, h) = (im.width() as usize, im.height() as usize * 4 / 5);
+    let r = (3.0 * SIGMA).ceil() as i32;
+    let k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * SIGMA * SIGMA)).exp()).collect();
+    let ks: f32 = k.iter().sum();
+    let a: Vec<f32> = (0..w * h).map(|i| luma(im.get_pixel((i % w) as u32, (i / w) as u32))).collect();
+    let mut t = vec![0f32; w * h];
+    for y in 0..h { for x in 0..w { t[y * w + x] = k.iter().enumerate().map(|(j, kv)| kv * a[y * w + (x as i32 + j as i32 - r).clamp(0, w as i32 - 1) as usize]).sum::<f32>() / ks; } }
+    let mut b = vec![0f32; w * h];
+    for y in 0..h { for x in 0..w { b[y * w + x] = k.iter().enumerate().map(|(j, kv)| kv * t[(y as i32 + j as i32 - r).clamp(0, h as i32 - 1) as usize * w + x]).sum::<f32>() / ks; } }
+    let (lo, hi) = b.iter().fold((f32::MAX, f32::MIN), |(l, u), v| (l.min(*v), u.max(*v)));
+    // ponytail: under one grey level of span the frame has no edge (a clear frame would make every pixel a ridge); 1 is the 8-bit step.
+    if hi - lo < 1.0 { return (0.0, 0); }
+    let gx = |x: usize, y: usize| 0.5 * (b[y * w + x + 1] - b[y * w + x - 1]);
+    let gy = |x: usize, y: usize| 0.5 * (b[(y + 1) * w + x] - b[(y - 1) * w + x]);
+    let mut vert = vec![false; w * h];
+    let mut ridge = 0usize;
+    for y in 1..h - 1 { for x in 2..w - 2 {
+        let g = gx(x, y).abs();
+        if g >= STRONG * (hi - lo) && g >= gx(x - 1, y).abs() && g >= gx(x + 1, y).abs() {
+            ridge += 1;
+            vert[y * w + x] = gy(x, y).abs() <= TILT * g;
+        }
+    } }
+    let (mut long, mut seen) = (0usize, vec![false; w * h]);
+    for s in 0..w * h {
+        if !vert[s] || seen[s] { continue; }
+        let (mut stack, mut n, mut y0, mut y1) = (vec![s], 0usize, s / w, s / w);
+        seen[s] = true;
+        while let Some(p) = stack.pop() {
+            n += 1; y0 = y0.min(p / w); y1 = y1.max(p / w);
+            for dy in -1i32..=1 { for dx in -1i32..=1 {
+                let (x, y) = ((p % w) as i32 + dx, (p / w) as i32 + dy);
+                if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 { continue; }
+                let q = y as usize * w + x as usize;
+                if vert[q] && !seen[q] { seen[q] = true; stack.push(q); }
+            } }
+        }
+        if y1 - y0 + 1 >= LONG { long += n; }
+    }
+    (long as f32 / ridge.max(1) as f32, ridge)
+}
+
+#[test]
+fn vertical_edge_share_selftest() {
+    // A frame with a tall bar (a wall) reads a share near 1; a frame with a disc reads far less; a clear frame reads 0.
+    let mut bar = image::RgbImage::new(400, 250);
+    let mut disc = image::RgbImage::new(400, 250);
+    for (x, y, p) in bar.enumerate_pixels_mut() { if (150..250).contains(&x) && (20..200).contains(&y) { *p = image::Rgb([200; 3]); } }
+    for (x, y, p) in disc.enumerate_pixels_mut() { if (x as f32 - 200.0).powi(2) + (y as f32 - 100.0).powi(2) < 70.0 * 70.0 { *p = image::Rgb([200; 3]); } }
+    let (b, d, c) = (vertical_edge_share(&bar).0, vertical_edge_share(&disc).0, vertical_edge_share(&image::RgbImage::new(400, 250)).0);
+    assert!(b > 0.4 && b > 2.0 * d && c == 0.0, "bar {b}, disc {d}, clear {c}");
+}
+
+/// Mean over the turn's frames of `vertical_edge_share` at one jitter pattern: the opacity probe of the turn-then-hold sequence of
+/// tools/cloud_turn.sh (40 deg over 20 frames, 4x4 update, frames 6, 12, 20 after the first shot), coverage 0.11.
+fn turn_share(label: &str, step: &str, sets: &[&str]) -> f32 {
+    let step = format!("resolve.jitter_step={step}");
+    let mut args = vec!["--hour", "17.5", "--settle", "60", "--turn", "40,20", "--seq", "1,1", "--at", "6,12,20", "--set", "clouds.update_div=4",
+        "--set", "clouds.debug_view=4", "--set", "clouds.coverage_override=0.11", "--set", step.as_str()];
+    for s in sets { args.extend(["--set", *s]); }
+    let frames = seq(label, "golden_ne25_retina", 4, &args);
+    frames[1..].iter().map(|f| vertical_edge_share(f).0).sum::<f32>() / 3.0
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g75_column_taper_leaves_no_pillars() {
+    // Budget: with the taper the vertical-edge share of the opacity over the turn is no higher than with `column_cover` off (no
+    // column rule, the per-voxel threshold, which has no walls), beyond the floor. Floor: the spread of that share over three jitter
+    // patterns of the off arm (`resolve.jitter_step`; the cloud is the same, the sampling differs). Red arm: today's column cap
+    // (taper 0), which stands as walls: its share must exceed off + floor, or the measure cannot see a pillar.
+    let steps = ["0.618034", "0.7", "0.382"];
+    let arm = |tag: &str, sets: &[&str]| -> Vec<f32> { steps.iter().map(|s| turn_share(&format!("g75_{tag}_{s}"), s, sets)).collect() };
+    let off = arm("off", &["clouds.column_cover=false"]);
+    let on = arm("on", &["clouds.column_cover=true", TAPER]);
+    let red = arm("red", &["clouds.column_cover=true", "clouds.column_taper=0"]);
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+    let floor = off.iter().fold(0f32, |m, v| m.max(*v)) - off.iter().fold(f32::MAX, |m, v| m.min(*v));
+    println!("G75 vertical-edge share over the turn: off {off:.4?} (mean {:.4}, floor = spread {floor:.4}); taper {on:.4?}; red arm (cap, taper 0) {red:.4?}", mean(&off));
+    let limit = mean(&off) + floor;
+    let mut f = vec![];
+    if on.iter().any(|v| *v > limit) { f.push(format!("taper {on:.4?} above off + floor {limit:.4}")); }
+    if red.iter().any(|v| *v <= limit) { f.push(format!("red arm {red:.4?} does not exceed off + floor {limit:.4}: the gate cannot fail")); }
+    finish("G75", f);
 }

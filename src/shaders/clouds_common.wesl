@@ -183,6 +183,8 @@ struct Clouds {
     high_gain: f32,
     high_width: f32,
     high_soft: f32,
+    // clouds.column_taper: the column cap's fall per layer depth away from the reference level (0 = same cap at every height).
+    column_taper: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).
@@ -398,9 +400,14 @@ fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>
     if u.column_cover != 0u && c > 0.0 {
         let soft = sin(kind * PI);
         let band = 0.5 * (mix(u.base_rise.x, u.base_rise.y, soft) + profile_top(kind) * mix(u.top_fade.x, u.top_fade.y, soft));
-        let level = base_shape_lod(u, base_tex, ns, vec3(p.x, u.bottom + band * (u.top - u.bottom), p.z), fp);
+        let ref_alt = u.bottom + band * (u.top - u.bottom);
+        let level = base_shape_lod(u, base_tex, ns, vec3(p.x, ref_alt, p.z), fp);
         if level <= lo { return vec3(0.0, 0.0, kind); }
-        c = saturate(remap(min(bs, level + max(cov * u.cov_boost - 1.0, 0.0)) * g, lo, 1.0, 0.0, 1.0));
+        // clouds.column_taper: the cap falls linearly with the distance from the reference level (0 = the same cap at every height, whose
+        // footprint is the same at every height: a vertical wall). The footprint at height z is where the cap clears the threshold, so
+        // it shrinks away from the reference level and the wall leans; the reference level's own cap is untouched.
+        let level_z = level - u.column_taper * abs(alt - ref_alt) / (u.top - u.bottom);
+        c = saturate(remap(min(bs, level_z + max(cov * u.cov_boost - 1.0, 0.0)) * g, lo, 1.0, 0.0, 1.0));
     }
     // clouds.look.edge_gain, a steeper ramp from the edge inward; clouds.look.density_top, density grows toward the type's profile top as in cumulus.
     // Both 1 = off (the branch keeps the default bit-identical). c0 is taken after, so the eroded and the un-eroded density both get it.

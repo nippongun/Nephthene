@@ -222,6 +222,7 @@
     "skip_empty": true,
     "light_mean_erode": false,
     "column_cover": false,
+    "column_taper": 0.0,
     "look": {
       "cov_boost": 1.5,
       "tower_vsq": 0.3,

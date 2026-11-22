@@ -182,6 +182,7 @@ pub(crate) fn drive(
     m.gpu.air_scale = wx.cfg.clouds.look.air_scale;
     m.gpu.lod_bias = wx.cfg.clouds.look.lod_bias;
     m.gpu.air_scale_far_m = wx.cfg.clouds.look.air_scale_far_m;
+    m.gpu.column_taper = wx.cfg.clouds.column_taper;
     let h = &wx.cfg.clouds.high;
     (m.gpu.high_on, m.gpu.high_alt, m.gpu.high_tile, m.gpu.high_cover) = (h.enabled as u32, h.alt_m, h.tile_m.max(1.0), h.coverage);
     (m.gpu.high_od, m.gpu.high_wind, m.gpu.high_mode, m.gpu.high_stretch) = (h.optical_depth, h.wind_scale, h.mode, h.stretch.max(1.0));
