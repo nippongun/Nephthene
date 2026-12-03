@@ -199,7 +199,7 @@ pub fn plugin(app: &mut App, timing: bool) {
             (queue_composite, queue_shaft).in_set(RenderSystems::Queue),
             prepare_bind_groups.in_set(RenderSystems::PrepareBindGroups),
         ))
-        .add_systems(Core3d, clouds_march.in_set(Core3dSystems::MainPass).before(main_opaque_pass_3d))
+        .add_systems(Core3d, clouds_march.in_set(Core3dSystems::MainPass).in_set(crate::CloudMarch).before(main_opaque_pass_3d))
         .add_systems(Core3d, (transparent_begin.before(main_transparent_pass_3d), transparent_end.after(main_transparent_pass_3d)).in_set(Core3dSystems::MainPass));
 }
 
