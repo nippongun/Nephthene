@@ -157,10 +157,15 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
     commands.insert_resource(Roofs { grid: roofs, tex: roof_tex, boxes: Vec::new() });
 }
 
-/// A host that builds its terrain after startup replaces [`Ground`]: the streaks and splashes follow the new heights.
-fn ground_sync(ground: Option<Res<Ground>>, mut mats: ResMut<Assets<RainMaterial>>, mut images: ResMut<Assets<Image>>) {
+/// A host that builds its terrain after startup replaces [`Ground`]: the streaks, the splashes, the rain shafts and the clouds' terrain test follow the new heights.
+fn ground_sync(ground: Option<Res<Ground>>, mut mats: ResMut<Assets<RainMaterial>>, mut images: ResMut<Assets<Image>>, clouds: Option<ResMut<crate::clouds::CloudParams>>) {
     let Some(ground) = ground.filter(|g| g.is_changed()) else { return };
     let g = &ground.0;
+    if let Some(mut p) = clouds {
+        (p.gpu.g_min, p.gpu.g_cell, p.gpu.g_w, p.gpu.g_h) = (Vec2::new(g.min_x, g.max_z), g.cell_m, g.w, g.h);
+        (p.shaft.g_min, p.shaft.g_cell, p.shaft.g_w, p.shaft.g_h) = (Vec2::new(g.min_x, g.max_z), g.cell_m, g.w, g.h);
+        if let Some(mut img) = images.get_mut(&p.ground) { *img = ground_image(g); }
+    }
     for (_, m) in mats.iter_mut() {
         (m.gpu.g_min, m.gpu.g_cell, m.gpu.g_w, m.gpu.g_h) = (Vec2::new(g.min_x, g.max_z), g.cell_m, g.w, g.h);
         if let Some(mut img) = images.get_mut(&m.ground) { *img = ground_image(g); }
