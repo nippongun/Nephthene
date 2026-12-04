@@ -282,7 +282,7 @@ mod roof_tests {
         assert!(roofs.grid.top(-3538.0, 339.5) < top, "the removed roof is gone from the grid");
     }
 
-    /// A replaced `Ground` must reach the streak material's uniform and its height texture; the same ground twice must not rewrite them.
+    /// A replaced `Ground` must reach the streak material's uniform and its height texture.
     #[test]
     fn a_replaced_ground_reaches_the_rain_material() {
         use bevy::ecs::system::RunSystemOnce;
