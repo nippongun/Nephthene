@@ -122,6 +122,8 @@ pub struct ShaftGpu {
     pub ground_keep: f32, pub cloud_lo: f32, pub cloud_hi: f32, pub streak_lo: f32,
     pub streak_hi: f32, pub gap: f32, pub albedo: f32, pub light_od: f32,
     pub steps: f32, pub temporal: f32,
+    pub cell_m: f32, pub cell_fill: f32, pub cell_jitter: f32, pub cell_r_lo: f32,
+    pub cell_r_hi: f32, pub cell_soft: f32, pub cell_gap: f32, pub front_od: f32,
 }
 
 /// Uniform at cloud bind group binding 6 (clouds_common.wesl `Storms`): live cell count and `nephthene_core::storm::pack`'s 4 vec4 per cell, world xz.

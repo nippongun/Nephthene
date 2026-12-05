@@ -103,15 +103,33 @@ pub fn draw_quads(count: u32, intensity: f32, levels: u32) -> u32 {
 
 /// World position of the head of streak `q` at time `t` (s): a fixed point per drop, falling with `vel`, wrapped into the
 /// `half_m` x `height_m` window around `cam` (x, z) and `ground_y` (y).
-pub fn streak_pos(c: &RainCfg, q: u32, t: f32, vel: Vec3, cam: Vec3, ground_y: f32) -> Vec3 {
+pub fn streak_pos(c: &RainCfg, q: u32, t: f32, vel: Vec3, cam: Vec3, ground_y: f32) -> Vec3 { streak_pos_drift(c, q, vel * t, cam, ground_y) }
+
+/// `streak_pos` for a velocity that changes: `drift` is the integral of the velocity ([`drift_step`]), so a changing wind moves a drop
+/// along its path and never teleports it (`vel * t` would shift every drop by the velocity change times the time since the start).
+pub fn streak_pos_drift(c: &RainCfg, q: u32, drift: Vec3, cam: Vec3, ground_y: f32) -> Vec3 {
     let (s, half, height) = (2.0 * c.half_m, c.half_m, c.height_m);
     let b = |k: u32| hash01(q.wrapping_mul(4).wrapping_add(k));
     Vec3::new(
-        cam.x - half + rem(b(0) * s + vel.x * t - cam.x, s),
-        ground_y + rem(b(1) * height + vel.y * t, height),
-        cam.z - half + rem(b(2) * s + vel.z * t - cam.z, s),
+        cam.x - half + rem(b(0) * s + drift.x - cam.x, s),
+        ground_y + rem(b(1) * height + drift.y, height),
+        cam.z - half + rem(b(2) * s + drift.z - cam.z, s),
     )
 }
+
+/// The drift after `dt` seconds at `vel`, kept inside one window period `wrap` (x, y, z) so f32 keeps its precision for hours.
+pub fn drift_step(drift: Vec3, vel: Vec3, dt: f32, wrap: Vec3) -> Vec3 {
+    let d = drift + vel * dt;
+    Vec3::new(rem(d.x, wrap.x), rem(d.y, wrap.y), rem(d.z, wrap.z))
+}
+
+/// Frame-rate independent slew of a velocity toward `target` (time constant `tau_s`). `cur` zero = first frame: start at the target.
+pub fn slew_vel(cur: Vec3, target: Vec3, tau_s: f32, dt: f32) -> Vec3 {
+    if cur == Vec3::ZERO { target } else { cur + (target - cur) * (1.0 - (-dt / tau_s.max(1e-3)).exp()) }
+}
+
+/// The wind the drops lean with: the mean wind (config speed and direction, no gust) plus the storm's outflow, both smooth in time.
+pub fn lean_wind(mean: Vec3, outflow: Vec2) -> Vec3 { mean + Vec3::new(outflow.x, 0.0, outflow.y) }
 
 /// Splash `s` at time `t`: (ground position, age 0..1, active). Each splash re-rolls its place every `splash_life_s`. Active: the prefix
 /// `sid < intensity x max_splashes`.
@@ -152,14 +170,17 @@ pub fn snow_velocity(c: &RainCfg, wind: Vec3) -> Vec3 {
 
 /// Flake `q` at time `t`: the drop's fixed point (`streak_pos`'s hash fields) falling with the flake velocity `vel`, wrapped into the
 /// `snow_half_m` x `height_m` window, plus a horizontal swirl of radius `flutter_m` at `flutter_hz` turns per second (phase: field 1 of the flake hash).
-pub fn flake_pos(c: &RainCfg, q: u32, t: f32, vel: Vec3, cam: Vec3, ground_y: f32) -> Vec3 {
+pub fn flake_pos(c: &RainCfg, q: u32, t: f32, vel: Vec3, cam: Vec3, ground_y: f32) -> Vec3 { flake_pos_drift(c, q, t, vel * t, cam, ground_y) }
+
+/// `flake_pos` for a velocity that changes: `drift` is its integral ([`drift_step`]); `t` only drives the swirl.
+pub fn flake_pos_drift(c: &RainCfg, q: u32, t: f32, drift: Vec3, cam: Vec3, ground_y: f32) -> Vec3 {
     let (s, half) = (2.0 * c.snow_half_m, c.snow_half_m);
     let b = |k: u32| hash01(q.wrapping_mul(4).wrapping_add(k));
     let a = std::f32::consts::TAU * (c.flutter_hz * t + flake_field(q, 1));
     Vec3::new(
-        cam.x - half + rem(b(0) * s + vel.x * t - cam.x, s) + c.flutter_m * a.sin(),
-        ground_y + rem(b(1) * c.height_m + vel.y * t, c.height_m),
-        cam.z - half + rem(b(2) * s + vel.z * t - cam.z, s) + c.flutter_m * a.cos(),
+        cam.x - half + rem(b(0) * s + drift.x - cam.x, s) + c.flutter_m * a.sin(),
+        ground_y + rem(b(1) * c.height_m + drift.y, c.height_m),
+        cam.z - half + rem(b(2) * s + drift.z - cam.z, s) + c.flutter_m * a.cos(),
     )
 }
 
@@ -255,6 +276,28 @@ pub fn shaft_slant_step(r: &RainCfg, sh: &Shafts, mean_wind: &crate::Wind, live:
 
 /// Where the rain at (xz, y) left the cloud base `base_y`: upwind of it by the lean.
 pub fn column_origin(xz: Vec2, y: f32, base_y: f32, slant: Vec2) -> Vec2 { xz - slant * (base_y - y) }
+
+fn pcg_unit(v: u32) -> f32 { pcg(v) as f32 / 4294967295.0 }
+
+/// Column mask 0..1 of a storm's rain curtain at `rel` (m, in the storm's frame: from its axis midpoint, at the column's origin under the lean): discs on a lattice of
+/// `cell_m`, so a storm rains in separate shafts with dry gaps. `salt` tells storms apart (clouds_shaft.wesl passes the bits of the cell's heading). Mirrored by clouds_shaft.wesl `cell_mask`.
+pub fn shaft_cell_mask(sh: &Shafts, rel: Vec2, salt: u32) -> f32 {
+    if sh.cell_m <= 0.0 { return 1.0; }
+    let q = rel / sh.cell_m;
+    let base = q.floor();
+    let mut best = 0.0f32;
+    for j in -1..=1 {
+        for i in -1..=1 {
+            let site = base + Vec2::new(i as f32, j as f32);
+            let k = ((site.x as i32 as u32).wrapping_mul(73856093) ^ (site.y as i32 as u32).wrapping_mul(19349663) ^ salt).wrapping_mul(4);
+            if pcg_unit(k) > sh.cell_fill { continue; }
+            let centre = site + Vec2::splat(0.5) + Vec2::new(pcg_unit(k.wrapping_add(1)) - 0.5, pcg_unit(k.wrapping_add(2)) - 0.5) * 2.0 * sh.cell_jitter;
+            let r = sh.cell_r_lo + (sh.cell_r_hi - sh.cell_r_lo) * pcg_unit(k.wrapping_add(3));
+            best = best.max(1.0 - smoothstep(r * (1.0 - sh.cell_soft), r, q.distance(centre)));
+        }
+    }
+    sh.cell_gap + (1.0 - sh.cell_gap) * best
+}
 
 /// Shaft density 0..1 at height fraction `hf` (0 ground, 1 cloud base): `precip` is the map's rain at the point itself, `cloud` the presence of
 /// the cloud at the column's origin (`column_origin`, upwind at the base) and uniform-0..1 `streak` noise.
@@ -607,5 +650,76 @@ mod tests {
         assert_eq!(snow_mask(&rc(), 0.5, 1.0), 0.5);
         let m = snow_mask(&rc(), 1.0, 0.725);
         assert!(0.0 < m && m < 1.0, "{m}");
+    }
+    /// Frame-to-frame step of drop 5 (wrapped difference, metres) over 300 s at 60 fps while the wind gusts, for a lean taken from `lean`.
+    fn max_step(lean: impl Fn(f32) -> Vec3, drift_form: bool) -> f32 {
+        let (c, cam, dt) = (rc(), Vec3::new(3.0, 1.7, -4.0), 1.0 / 60.0);
+        let wrap = Vec3::new(2.0 * c.half_m, c.height_m, 2.0 * c.half_m);
+        let (mut drift, mut vel, mut prev, mut worst) = (Vec3::ZERO, Vec3::ZERO, None::<Vec3>, 0.0f32);
+        for i in 0..18000 {
+            let t = 1000.0 + i as f32 * dt;
+            vel = slew_vel(vel, velocity(&c, lean(t), 1.0), c.lean_tau_s, dt);
+            drift = drift_step(drift, vel, dt, wrap);
+            let p = if drift_form { streak_pos_drift(&c, 5, drift, cam, 0.0) } else { streak_pos(&c, 5, t, velocity(&c, lean(t), 1.0), cam, 0.0) };
+            if let Some(q) = prev {
+                let d = |a: f32, b: f32, w: f32| { let x = (a - b).abs(); x.min(w - x) };
+                worst = worst.max(d(p.x, q.x, wrap.x).max(d(p.z, q.z, wrap.z)));
+            }
+            prev = Some(p);
+        }
+        worst
+    }
+    #[test]
+    fn a_gusting_wind_never_teleports_a_drop() {
+        let w = crate::Wind::default();
+        let gusty = |t: f32| crate::wind(&w, t);
+        let one_frame = velocity(&rc(), crate::wind(&crate::Wind { gust: 0.0, ..w.clone() }, 0.0) * (1.0 + w.gust), 1.0).length() / 60.0;
+        let steady = max_step(gusty, true);
+        assert!(steady <= one_frame + 1e-3, "a drop moved {steady} m in a frame, the wind allows {one_frame}");
+        let red = max_step(gusty, false);
+        assert!(red > 10.0 * one_frame, "red arm (velocity times time) must jump: {red} m against {one_frame}");
+    }
+    #[test]
+    fn the_lean_never_reverses_frame_to_frame() {
+        let c = rc();
+        let w = crate::Wind { gust: 1.6, ..crate::Wind::default() };
+        let mean = crate::wind(&crate::Wind { gust: 0.0, ..w.clone() }, 0.0);
+        let mut vel = Vec3::ZERO;
+        for i in 0..18000 {
+            vel = slew_vel(vel, velocity(&c, lean_wind(mean, Vec2::ZERO), 1.0), c.lean_tau_s, 1.0 / 60.0);
+            assert!(vel.x * mean.x >= 0.0 && vel.z * mean.z >= 0.0, "frame {i}: {vel:?} against the mean {mean:?}");
+        }
+        let live = |t: f32| velocity(&c, crate::wind(&w, t), 1.0);
+        assert!((0..18000).any(|i| { let t = i as f32 / 60.0; live(t).x * mean.x < 0.0 }), "red arm: the raw gust (gust 1.6) does reverse the drop");
+    }
+    #[test]
+    fn drift_stays_in_its_window() {
+        let wrap = Vec3::new(80.0, 30.0, 80.0);
+        let d = (0..100000).fold(Vec3::ZERO, |d, _| drift_step(d, Vec3::new(7.3, -8.1, -2.2), 1.0 / 60.0, wrap));
+        assert!((0.0..=wrap.x).contains(&d.x) && (0.0..=wrap.y).contains(&d.y) && (0.0..=wrap.z).contains(&d.z), "{d:?}");
+    }
+    #[test]
+    fn a_storm_rains_in_separate_shafts_with_gaps() {
+        let sh = sh();
+        let (mut lo, mut hi, mut wet, mut n) = (1.0f32, 0.0f32, 0u32, 0u32);
+        for i in 0..200 {
+            for j in 0..200 {
+                let m = shaft_cell_mask(&sh, Vec2::new(i as f32, j as f32) * (10.0 * sh.cell_m / 200.0) - Vec2::splat(5.0 * sh.cell_m), 7);
+                lo = lo.min(m); hi = hi.max(m); n += 1; if m > 0.5 { wet += 1; }
+            }
+        }
+        let share = wet as f32 / n as f32;
+        assert!(hi > 0.99 && lo < sh.cell_gap + 1e-3, "full shafts and dry gaps: {lo}..{hi}");
+        assert!(0.05 < share && share < 0.6, "shafts cover part of the curtain, not all of it: {share}");
+        assert_eq!(shaft_cell_mask(&Shafts { cell_m: 0.0, ..sh.clone() }, Vec2::new(123.0, -45.0), 7), 1.0, "red arm: one curtain");
+        let p = Vec2::new(900.0, 1300.0);
+        assert!((0..16).any(|s| shaft_cell_mask(&sh, p, s) != shaft_cell_mask(&sh, p, 0)), "storms differ by salt");
+    }
+    #[test]
+    fn the_shaft_mask_is_continuous() {
+        let sh = sh();
+        let step = 1.0;
+        let worst = (0..4000).map(|i| { let p = Vec2::new(i as f32 * 3.7 - 7000.0, i as f32 * 1.3); (shaft_cell_mask(&sh, p, 3) - shaft_cell_mask(&sh, p + Vec2::X * step, 3)).abs() }).fold(0.0, f32::max);
+        assert!(worst < 0.05, "a metre moves the mask by {worst}");
     }
 }
