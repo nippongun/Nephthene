@@ -205,6 +205,7 @@
     "over_terrain": true,
     "depth_nearest": true,
     "storm_step_opacity": true,
+    "skip_empty": true,
     "look": {
       "cov_boost": 1.5,
       "tower_vsq": 0.3,
@@ -213,7 +214,8 @@
       "vary_tile_mul": 2.3,
       "horizon_step_boost": 3.0,
       "horizon_step_y": 0.5,
-      "cheap_empty_steps": 6
+      "cheap_empty_steps": 6,
+      "ambient_occlusion": 0.0
     },
     "edge_lod": {
       "enabled": false,
@@ -228,6 +230,13 @@
       "start_m": 10000.0,
       "samples": 8,
       "detail": false
+    },
+    "formation": {
+      "type_var": 0.0,
+      "streets": 0.0,
+      "street_m": 6000.0,
+      "street_stretch": 1.0,
+      "street_wobble": 0.5
     },
     "noise": {
       "base_res": 128,
@@ -285,6 +294,15 @@
     "albedo": 0.6,
     "light_od": 0.03,
     "steps": 80.0,
+    "temporal": true,
+    "cell_m": 2400.0,
+    "cell_fill": 0.65,
+    "cell_jitter": 0.3,
+    "cell_r_lo": 0.2,
+    "cell_r_hi": 0.38,
+    "cell_soft": 0.5,
+    "cell_gap": 0.04,
+    "front_od": 0.3,
     "gust_lean": false
   },
   "rays": {
@@ -317,6 +335,7 @@
     "shutter_s": 0.05,
     "wind_drift": 0.8,
     "wind_drift_max": 12.0,
+    "lean_tau_s": 10.0,
     "fall_min_mps": 5.0,
     "fall_gain_mps": 4.0,
     "precip_lo": 0.1,

@@ -41,6 +41,10 @@ pub use storms::Storms;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum NephtheneSet { Tick, Drive }
 
+/// The cloud march in the render world's `Core3d` schedule. It also redraws the sun's shadow cookie, so a host pass that samples the cookie orders itself `.after(CloudMarch)`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CloudMarch;
+
 pub struct NephthenePlugin {
     pub config: Config,
     /// The weather map; None = the built-in procedural one from `config.map`.
