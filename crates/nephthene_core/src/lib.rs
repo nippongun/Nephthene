@@ -172,12 +172,21 @@ pub fn curve(points: &[[f32; 2]], x: f32) -> f32 {
     y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 }
 
-/// Wind velocity (m/s, world XZ) at time `t`: blows *from* `from_deg`, speed modulated by two incommensurate sines.
-/// ponytail: one global vector; a world-space gust field when something spatial (grass, dust) samples it.
+/// Wind velocity (m/s, world XZ) at time `t`: blows *from* `from_deg`, speed modulated by two incommensurate sines. The value at the
+/// world origin of [`wind_at`].
 pub fn wind(w: &Wind, t: f32) -> Vec3 {
     let k = std::f32::consts::TAU / w.gust_period_s;
     let g = w.gust_weights[0] * (k * t).sin() + w.gust_weights[1] * (k * w.gust_ratio * t + w.gust_phase).sin();
     -dir(0.0, w.from_deg) * w.speed_mps * (1.0 + w.gust * g)
+}
+
+/// Wind velocity (m/s, world XZ) at time `t` and world point `xz`: the gust swell of [`wind`] carried downwind at the mean speed, so a
+/// gust front crosses the ground instead of every point gusting at once. `wind_at(w, t, Vec2::ZERO) == wind(w, t)`.
+/// ponytail: the swell is uniform across the wind; a crosswind variation is the upgrade if a field looks banded.
+pub fn wind_at(w: &Wind, t: f32, xz: Vec2) -> Vec3 {
+    let down = -dir(0.0, w.from_deg);
+    // ponytail: below 0.1 m/s the fronts would stand still and the phase blow up; calm air barely gusts, so the floor is invisible.
+    wind(w, t - (xz.x * down.x + xz.y * down.z) / w.speed_mps.max(0.1))
 }
 
 /// Frame-rate independent approach of `cur` toward `target` with time constant `tau_s`.
@@ -296,6 +305,41 @@ mod shadow_tests {
         // Centre of the map lies on the ground along the sun ray; its plane coordinates match the origin.
         let g = shadow_ground(o, r, u, sun, half, [0.0, 0.0]);
         assert!(g.y.abs() < 1e-3 && ((g - o).cross(sun)).length() < 1e-2);
+    }
+}
+
+#[cfg(test)]
+mod wind_tests {
+    use super::*;
+
+    #[test]
+    fn wind_at_origin_is_the_global_wind() {
+        let w = config::Wind::default();
+        for i in 0..200 {
+            let t = i as f32 * 0.37;
+            assert_eq!(wind_at(&w, t, Vec2::ZERO), wind(&w, t));
+        }
+    }
+
+    // A gust seen at a point is seen `d` metres downwind `d / speed` seconds later; across the wind it is seen at the same time.
+    #[test]
+    fn gust_fronts_travel_downwind_at_the_mean_speed() {
+        let w = config::Wind::default();
+        let down3 = -dir(0.0, w.from_deg);
+        let down = Vec2::new(down3.x, down3.z);
+        let across = Vec2::new(-down.y, down.x);
+        let p = Vec2::new(13.0, -7.0);
+        for i in 0..50 {
+            let t = i as f32 * 0.9;
+            let a = wind_at(&w, t, p);
+            let b = wind_at(&w, t + 30.0 / w.speed_mps, p + down * 30.0);
+            assert!((a - b).length() < 1e-3, "downwind {a} vs {b}");
+            let c = wind_at(&w, t, p + across * 30.0);
+            assert!((a - c).length() < 1e-3, "across {a} vs {c}");
+        }
+        // Red arm: without the travel, a point 30 m downwind gusts at a different time.
+        let t = 2.0;
+        assert!((wind_at(&w, t, p) - wind_at(&w, t, p + down * 30.0)).length() > 1e-2);
     }
 }
 

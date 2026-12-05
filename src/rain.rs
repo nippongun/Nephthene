@@ -45,7 +45,7 @@ impl Plugin for RainPlugin {
         // Off: no quads and no rain systems, so nothing runs per frame. RainState stays at rest (intensity 0, wetness 0).
         if enabled {
             app.add_systems(PostStartup, spawn.after(crate::sky::setup))
-                .add_systems(Update, (roofs, state.before(crate::NephtheneSet::Drive), drive).chain().after(crate::NephtheneSet::Tick));
+                .add_systems(Update, (ground_sync, roofs, state.before(crate::NephtheneSet::Drive), drive).chain().after(crate::NephtheneSet::Tick));
         }
     }
 }
@@ -55,7 +55,7 @@ impl Plugin for RainPlugin {
 #[derive(Component)]
 pub struct Shelter;
 
-/// Optional terrain heights the rain and rain shafts stop on; absent = flat 0. Insert before PostStartup.
+/// Optional terrain heights the rain and rain shafts stop on; absent = flat 0. Replace it when the terrain changes: the rain follows it, and `Surfaces` reads it at once.
 #[derive(Resource)]
 pub struct Ground(pub r::HeightGrid);
 
@@ -155,6 +155,21 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
             RainQuads(m, levels), NoFrustumCulling, NotShadowCaster, Visibility::Hidden));
     }
     commands.insert_resource(Roofs { grid: roofs, tex: roof_tex, boxes: Vec::new() });
+}
+
+/// A host that builds its terrain after startup replaces [`Ground`]: the streaks, the splashes, the rain shafts and the clouds' terrain test follow the new heights.
+fn ground_sync(ground: Option<Res<Ground>>, mut mats: ResMut<Assets<RainMaterial>>, mut images: ResMut<Assets<Image>>, clouds: Option<ResMut<crate::clouds::CloudParams>>) {
+    let Some(ground) = ground.filter(|g| g.is_changed()) else { return };
+    let g = &ground.0;
+    if let Some(mut p) = clouds {
+        (p.gpu.g_min, p.gpu.g_cell, p.gpu.g_w, p.gpu.g_h) = (Vec2::new(g.min_x, g.max_z), g.cell_m, g.w, g.h);
+        (p.shaft.g_min, p.shaft.g_cell, p.shaft.g_w, p.shaft.g_h) = (Vec2::new(g.min_x, g.max_z), g.cell_m, g.w, g.h);
+        if let Some(mut img) = images.get_mut(&p.ground) { *img = ground_image(g); }
+    }
+    for (_, m) in mats.iter_mut() {
+        (m.gpu.g_min, m.gpu.g_cell, m.gpu.g_w, m.gpu.g_h) = (Vec2::new(g.min_x, g.max_z), g.cell_m, g.w, g.h);
+        if let Some(mut img) = images.get_mut(&m.ground) { *img = ground_image(g); }
+    }
 }
 
 /// Rebuilds the roof grid when a [`Shelter`] is added, moved, resized or removed (bounding boxes come from Bevy's `Aabb`).
@@ -270,5 +285,28 @@ mod roof_tests {
         assert!(roofs.update(vec![moved], cell, max, &mut images), "a moved roof must rebuild");
         assert!(roofs.update(vec![], cell, max, &mut images), "a removed roof must rebuild");
         assert!(roofs.grid.top(-3538.0, 339.5) < top, "the removed roof is gone from the grid");
+    }
+
+    /// A replaced `Ground` must reach the streak material's uniform and its height texture.
+    #[test]
+    fn a_replaced_ground_reaches_the_rain_material() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut images = Assets::<Image>::default();
+        let tex = images.add(ground_image(&r::HeightGrid::flat(0.0)));
+        let mut mats = Assets::<RainMaterial>::default();
+        let m = mats.add(RainMaterial { gpu: RainGpu::default(), ground: tex.clone(), shelter: Handle::default() });
+        world.insert_resource(images);
+        world.insert_resource(mats);
+        world.insert_resource(Ground(r::HeightGrid::flat(0.0)));
+        world.run_system_once(ground_sync).unwrap();
+        let hills = r::HeightGrid { min_x: -12.5, max_z: 12.5, cell_m: 5.0, w: 5, h: 5, y: (0..25).map(|i| i as f32).collect() };
+        world.insert_resource(Ground(hills.clone()));
+        world.run_system_once(ground_sync).unwrap();
+        let mats = world.resource::<Assets<RainMaterial>>();
+        let g = &mats.get(&m).unwrap().gpu;
+        assert_eq!((g.g_w, g.g_h, g.g_cell, g.g_min), (5, 5, 5.0, Vec2::new(-12.5, 12.5)));
+        let img = world.resource::<Assets<Image>>().get(&tex).unwrap();
+        assert_eq!(img.width() * img.height(), 25, "the height texture is the new grid");
     }
 }
