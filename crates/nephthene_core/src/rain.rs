@@ -284,10 +284,15 @@ fn pcg_unit(v: u32) -> f32 { pcg(v) as f32 / 4294967295.0 }
 pub fn shaft_cell_mask(sh: &Shafts, rel: Vec2, salt: u32) -> f32 {
     if sh.cell_m <= 0.0 { return 1.0; }
     let q = rel / sh.cell_m;
-    let base = q.floor();
+    best_disc(sh, q, salt, (q - Vec2::splat(0.5)).floor(), 0, 1)
+}
+
+/// The best disc over the sites `base + lo..=hi` in both axes. The 2 x 2 block from `floor(q - 0.5)` holds every disc that can reach `q` while `cell_jitter + cell_r_hi <= 1`,
+/// which `shaft_cell_mask` relies on (a test compares it with 7 x 7 sites).
+fn best_disc(sh: &Shafts, q: Vec2, salt: u32, base: Vec2, lo: i32, hi: i32) -> f32 {
     let mut best = 0.0f32;
-    for j in -1..=1 {
-        for i in -1..=1 {
+    for j in lo..=hi {
+        for i in lo..=hi {
             let site = base + Vec2::new(i as f32, j as f32);
             let k = ((site.x as i32 as u32).wrapping_mul(73856093) ^ (site.y as i32 as u32).wrapping_mul(19349663) ^ salt).wrapping_mul(4);
             if pcg_unit(k) > sh.cell_fill { continue; }
@@ -721,5 +726,15 @@ mod tests {
         let step = 1.0;
         let worst = (0..4000).map(|i| { let p = Vec2::new(i as f32 * 3.7 - 7000.0, i as f32 * 1.3); (shaft_cell_mask(&sh, p, 3) - shaft_cell_mask(&sh, p + Vec2::X * step, 3)).abs() }).fold(0.0, f32::max);
         assert!(worst < 0.05, "a metre moves the mask by {worst}");
+    }
+    #[test]
+    fn the_two_by_two_sites_hold_every_disc_that_reaches_a_point() {
+        let sh = sh();
+        assert!(sh.cell_jitter + sh.cell_r_hi <= 1.0, "the 2 x 2 block needs jitter + radius <= 1");
+        for n in 0..3000 {
+            let rel = Vec2::new((n as f32 * 97.31).sin() * 30000.0, (n as f32 * 41.7).cos() * 30000.0);
+            let q = rel / sh.cell_m;
+            assert_eq!(shaft_cell_mask(&sh, rel, 11), best_disc(&sh, q, 11, q.floor(), -3, 3), "at {rel:?}");
+        }
     }
 }
