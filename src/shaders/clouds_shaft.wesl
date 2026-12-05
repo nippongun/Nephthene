@@ -78,10 +78,10 @@ fn shaft_density(precip: f32, cloud: f32, streak: f32, hf: f32) -> f32 {
 fn cell_mask(rel: vec2<f32>, salt: u32) -> f32 {
     if sh.cell_m <= 0.0 { return 1.0; }
     let q = rel / sh.cell_m;
-    let base = floor(q);
+    let base = floor(q - vec2(0.5));
     var best = 0.0;
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
+    for (var j = 0; j <= 1; j++) {
+        for (var i = 0; i <= 1; i++) {
             let site = base + vec2<f32>(f32(i), f32(j));
             let k = ((bitcast<u32>(i32(site.x)) * 73856093u) ^ (bitcast<u32>(i32(site.y)) * 19349663u) ^ salt) * 4u;
             if pcg(k) > sh.cell_fill { continue; }
@@ -143,7 +143,9 @@ fn main(in: FullscreenVertexOutput) -> Out {
         if (u.s_couple > 0.5) {
             for (var k = 0u; k < storms.n; k++) {
                 let c = storm_unpack(storms.cells[4u * k], storms.cells[4u * k + 1u], storms.cells[4u * k + 2u], storms.cells[4u * k + 3u]);
-                storm = max(storm, storm_precip(u, c, p.xz, p.y) * cell_mask(xz0 - 0.5 * (c.a + c.b), bitcast<u32>(c.dir_angle)));
+                var sp = storm_precip(u, c, p.xz, p.y);
+                if sp > 0.0 { sp *= cell_mask(xz0 - 0.5 * (c.a + c.b), bitcast<u32>(c.dir_angle)); }
+                storm = max(storm, sp);
             }
         }
         let precip = max(select(map_at(p.xz).g, u.precip_override, u.precip_override >= 0.0), storm);

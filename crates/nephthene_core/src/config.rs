@@ -507,7 +507,7 @@ pub struct Shafts {
     pub temporal: bool,
     /// Shafts inside a storm: its rain curtain is cut into columns on a lattice of `cell_m` (m, 0 = one curtain, the red arm) laid in the storm's own frame, so they move with
     /// it. A site carries a shaft with probability `cell_fill`; its centre is jittered by `cell_jitter` of the spacing, its radius is `cell_r_lo..cell_r_hi` of the spacing, edge
-    /// softness `cell_soft` of the radius; between shafts the curtain keeps `cell_gap` of its strength.
+    /// softness `cell_soft` of the radius; between shafts the curtain keeps `cell_gap` of its strength. `cell_jitter + cell_r_hi` must stay <= 1 (the march looks at the 2 x 2 sites around a point).
     pub cell_m: f32, pub cell_fill: f32, pub cell_jitter: f32, pub cell_r_lo: f32, pub cell_r_hi: f32, pub cell_soft: f32, pub cell_gap: f32,
     /// The shaft's depth against the scene: where its optical depth along the ray reaches this. Jitter-free, so a near tree is not hazed in a dither pattern by the first
     /// jittered sample's depth. 0 = the first dense sample (the red arm).
