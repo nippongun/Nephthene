@@ -121,7 +121,7 @@ pub struct ShaftGpu {
     pub fade_m: f32, pub max_m: f32, pub xz_m: f32, pub y_m: f32,
     pub ground_keep: f32, pub cloud_lo: f32, pub cloud_hi: f32, pub streak_lo: f32,
     pub streak_hi: f32, pub gap: f32, pub albedo: f32, pub light_od: f32,
-    pub steps: f32,
+    pub steps: f32, pub temporal: f32,
 }
 
 /// Uniform at cloud bind group binding 6 (clouds_common.wesl `Storms`): live cell count and `nephthene_core::storm::pack`'s 4 vec4 per cell, world xz.
@@ -532,7 +532,7 @@ fn prepare_bind_groups(
             ubo.0.binding().unwrap(), &tex.scur.default_view, &tex.st.default_view, &tex.sread.default_view, &render.clamp, &tex.cread.default_view,
         )));
         let shaft_comp = device.create_bind_group("cloud_shaft_comp", &cache.get_bind_group_layout(&render.shaft_comp), &BindGroupEntries::sequential((
-            &tex.swrite.default_view, &tex.st.default_view, &render.clamp,
+            if params.shaft.temporal > 0.0 { &tex.swrite.default_view } else { &tex.scur.default_view }, &tex.st.default_view, &render.clamp,
         )));
         commands.entity(e).insert(CloudBindGroups { atmo: atmo_bg, cloud, composite, resolve, shadow, shadow_present, shaft, shaft_resolve, shaft_comp });
     }
@@ -635,12 +635,14 @@ fn clouds_march(
     pass.set_bind_group(0, &bg.resolve, &[]);
     pass.draw(0..3, 0..1);
     let Some((sh, smarch, sres, _)) = shafts else { return };
+    let temporal = params.as_ref().is_some_and(|p| p.shaft.temporal > 0.0);
     pass.set_pipeline(smarch);
     pass.set_bind_group(0, &bg.atmo, &[atmo_i.index(), settings_i.index(), transforms_i.index(), view_i.offset]);
     pass.set_bind_group(1, &bg.cloud, &[]);
     pass.set_bind_group(2, sh, &[]);
     pass.draw(0..3, 0..1);
     drop(pass);
+    if !temporal { return; }
     if let Some(t) = &timing { t.ran.fetch_or(1 << 4, std::sync::atomic::Ordering::Relaxed); }
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("cloud_shaft_resolve"), color_attachments: &[attachment(&tex.swrite)],

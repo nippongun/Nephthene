@@ -26,6 +26,7 @@ struct Shaft {
     ground_keep: f32, cloud_lo: f32, cloud_hi: f32, streak_lo: f32,
     streak_hi: f32, gap: f32, albedo: f32, light_od: f32,
     steps: f32,
+    temporal: f32,
 }
 
 @group(1) @binding(0) var<uniform> u: Clouds;
@@ -97,7 +98,7 @@ fn main(in: FullscreenVertexOutput) -> Out {
     let cs = dot(d, u.sun_dir);
     let sun_up = u.sun_dir.y > 0.02;
     // White hash with a per-frame term: the temporal resolve averages it away (IGN's diagonal lattice read as hatching on the ridges).
-    let jit = pcg(u32(in.position.x) + 4096u * u32(in.position.y) + u.frame * 16777619u);
+    let jit = pcg(u32(in.position.x) + 4096u * u32(in.position.y) + select(0u, u.frame, sh.temporal > 0.0) * 16777619u);
 
     var tr = 1.0;
     var lum = vec3(0.0);

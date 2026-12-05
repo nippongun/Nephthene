@@ -285,6 +285,7 @@
     "albedo": 0.6,
     "light_od": 0.03,
     "steps": 80.0,
+    "temporal": true,
     "gust_lean": false
   },
   "rays": {
