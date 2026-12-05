@@ -74,8 +74,8 @@ fn shaft_density(precip: f32, cloud: f32, streak: f32, hf: f32) -> f32 {
 // W4a: marched into half-res buffers before the opaque pass (render.rs), resolved over time (clouds_shaft_resolve.wesl) and drawn by
 // clouds_shaft_comp.wesl, which supplies the per-pixel depth from `t_front` (metres along the ray, 0 = no shaft).
 struct Out {
-    @location(0) color: vec4<f32>,
-    @location(1) t_front: f32,
+    @location(2) color: vec4<f32>,
+    @location(3) t_front: f32,
 }
 
 @fragment
