@@ -11,11 +11,12 @@ import bevy_pbr::atmosphere::{
     functions::{sample_transmittance_lut, sample_sky_view_lut, direction_world_to_atmosphere, uv_to_ray_direction, get_view_position},
 };
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import super::clouds_common::{Clouds, Storms, F16_MAX, PI, hg, phase, pcg, atmo_transmittance, map_sample, density_at, storm_unpack, storm_precip, air_segment};
+import super::clouds_common::{Clouds, Storms, F16_MAX, PI, hg, phase, pcg, atmo_transmittance, map_sample, density_at, storm_unpack, storm_precip, storm_profile, air_segment};
 
 struct Shaft {
-    slant: vec2<f32>,   // horizontal m per vertical m the rain drifts
+    blur: f32,          // composite blur tap spacing, half-res texels (read by clouds_shaft_comp.wesl, same offset)
     scale: f32,         // 0 = off
+    slant: vec2<f32>,   // horizontal m per vertical m the rain drifts
     g_cell: f32,
     g_min: vec2<f32>,   // ground grid west x, north z
     g_w: u32,
@@ -29,6 +30,7 @@ struct Shaft {
     temporal: f32,
     cell_m: f32, cell_fill: f32, cell_jitter: f32, cell_r_lo: f32,
     cell_r_hi: f32, cell_soft: f32, cell_gap: f32, front_od: f32,
+    top_fade_m: f32,
 }
 
 @group(1) @binding(0) var<uniform> u: Clouds;
@@ -140,19 +142,26 @@ fn main(in: FullscreenVertexOutput) -> Out {
         let xz0 = p.xz - sh.slant * (base_y - p.y);
         // Rain at the point is what the map says it is here (the ground precip); the cloud that feeds it is upwind at the base.
         var storm = 0.0;
+        var storm_cloud = 0.0;
         if (u.s_couple > 0.5) {
             for (var k = 0u; k < storms.n; k++) {
                 let c = storm_unpack(storms.cells[4u * k], storms.cells[4u * k + 1u], storms.cells[4u * k + 2u], storms.cells[4u * k + 3u]);
                 var sp = storm_precip(u, c, p.xz, p.y);
-                if sp > 0.0 { sp *= cell_mask(xz0 - 0.5 * (c.a + c.b), bitcast<u32>(c.dir_angle)); }
+                if sp > 0.0 {
+                    sp *= cell_mask(xz0 - 0.5 * (c.a + c.b), bitcast<u32>(c.dir_angle));
+                    if sh.top_fade_m > 0.0 { sp *= smoothstep(0.0, sh.top_fade_m, c.base - p.y); }
+                    // The cell's own cloud above the column feeds it: no cloud there, no shaft.
+                    storm_cloud = max(storm_cloud, storm_profile(u, c, xz0, c.base + 0.5 * max(min(c.top - c.base, 1000.0), 1.0)));
+                }
                 storm = max(storm, sp);
             }
         }
         let precip = max(select(map_at(p.xz).g, u.precip_override, u.precip_override >= 0.0), storm);
         if precip <= sh.precip_lo { continue; }
-        let cloud = select(saturate(density(xz0, base_y + 0.08 * thick, 0.08)), 1.0, storm > sh.precip_lo);
+        let cloud = select(saturate(density(xz0, base_y + 0.08 * thick, 0.08)), storm_cloud, storm > sh.precip_lo);
         let streak = textureSampleLevel(base_tex, noise_sampler, vec3(xz0.x + u.wind.x, p.y, xz0.y + u.wind.y) / vec3(sh.xz_m, sh.y_m, sh.xz_m), 0.0).r;
-        let dens = shaft_density(precip, cloud, streak, hf) * smoothstep(sh.near_m, sh.fade_m, t);
+        var dens = shaft_density(precip, cloud, streak, hf) * smoothstep(sh.near_m, sh.fade_m, t);
+        if sh.top_fade_m > 0.0 { dens *= smoothstep(0.0, sh.top_fade_m, base_y - p.y); }
         if dens <= 0.0 { continue; }
         let dod = dens * sh.sigma * dt;
         if sh.front_od <= 0.0 {

@@ -512,6 +512,10 @@ pub struct Shafts {
     /// The shaft's depth against the scene: where its optical depth along the ray reaches this. Jitter-free, so a near tree is not hazed in a dither pattern by the first
     /// jittered sample's depth. 0 = the first dense sample (the red arm).
     pub front_od: f32,
+    /// A column fades out over this many metres below the cloud base (a storm cell's own base under a storm), so it hangs from the cloud instead of ending in a flat cut. 0 = the cut.
+    pub top_fade_m: f32,
+    /// The composite blurs the half-res shaft buffer with 5 x 5 bilinear taps this many half-res texels apart (1 = the footprints tile, wider leaves a lattice; soft edges, no march grain). 0 = the raw buffer.
+    pub blur: f32,
     /// Test red arm: the shaft lean follows the live (gusting) drop lean instead of the mean wind's shear lean, so the columns swing with every gust.
     pub gust_lean: bool,
 }
@@ -519,7 +523,7 @@ impl Default for Shafts {
     fn default() -> Self {
         Shafts { sigma: 0.016, near_m: 50.0, fade_m: 250.0, max_m: 14000.0, xz_m: 1100.0, y_m: 6000.0, ground_keep: 0.4, cloud_lo: 0.05, cloud_hi: 0.4,
                  streak_lo: 0.3, streak_hi: 0.7, gap: 0.05, shear_frac: 0.1, slant_tau_s: 20.0, lean_intensity: 0.7, albedo: 0.6, light_od: 0.03, steps: 80.0,
-                 temporal: true, cell_m: 2400.0, cell_fill: 0.65, cell_jitter: 0.3, cell_r_lo: 0.2, cell_r_hi: 0.38, cell_soft: 0.5, cell_gap: 0.04, front_od: 0.3, gust_lean: false }
+                 temporal: true, cell_m: 2400.0, cell_fill: 0.65, cell_jitter: 0.3, cell_r_lo: 0.2, cell_r_hi: 0.38, cell_soft: 0.5, cell_gap: 0.04, front_od: 0.3, top_fade_m: 0.0, blur: 0.0, gust_lean: false }
     }
 }
 
