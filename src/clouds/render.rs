@@ -121,7 +121,7 @@ pub struct ShaftGpu {
     pub fade_m: f32, pub max_m: f32, pub xz_m: f32, pub y_m: f32,
     pub ground_keep: f32, pub cloud_lo: f32, pub cloud_hi: f32, pub streak_lo: f32,
     pub streak_hi: f32, pub gap: f32, pub albedo: f32, pub light_od: f32,
-    pub steps: f32,
+    pub steps: f32, pub temporal: f32,
 }
 
 /// Uniform at cloud bind group binding 6 (clouds_common.wesl `Storms`): live cell count and `nephthene_core::storm::pack`'s 4 vec4 per cell, world xz.
@@ -204,7 +204,7 @@ pub fn plugin(app: &mut App, timing: bool) {
 }
 
 /// clouds.pass_timing: GPU pass-boundary timestamps (Metal on Apple Silicon has no inside-encoder ones) for seven spans, timestamp pair i = 2i, 2i+1:
-/// shadow, march, resolve, shaft_march, shaft_resolve, transparent (the whole main transparent pass, see transparent_begin), shadow_present.
+/// shadow, march, resolve (with the shaft march when shafts are on; the shaft_march span stays 0), shaft_resolve, transparent (the whole main transparent pass, see transparent_begin), shadow_present.
 /// `ran` bit i is set when pass i begins this frame; read_timing adds only the bits set, so a skipped pass counts 0 (not last frame's stale value).
 /// Prints `PASSMS` every 60 frames (sum / 60: mean ms per pass per frame). Off: no query set, no readback.
 #[derive(Resource)]
@@ -214,7 +214,7 @@ const PASSES: [&str; 7] = ["shadow", "march", "resolve", "shaft_march", "shaft_r
 #[derive(Resource)]
 struct CloudRender {
     atmo: BindGroupLayoutDescriptor, cloud: BindGroupLayoutDescriptor, composite: BindGroupLayoutDescriptor, resolve: BindGroupLayoutDescriptor,
-    march: CachedRenderPipelineId, shadow_layout: BindGroupLayoutDescriptor, shadow_pipeline: CachedRenderPipelineId, shadow_ubo: UniformBuffer<ShadowGpu>,
+    march: CachedRenderPipelineId, resolve_shaft_pipeline: CachedRenderPipelineId, shadow_layout: BindGroupLayoutDescriptor, shadow_pipeline: CachedRenderPipelineId, shadow_ubo: UniformBuffer<ShadowGpu>,
     shadow_present_layout: BindGroupLayoutDescriptor, shadow_present_pipeline: CachedRenderPipelineId, shadow_present_ubo: UniformBuffer<ShadowPresentGpu>,
     storm_ubo: UniformBuffer<StormGpu>, flash_ubo: UniformBuffer<FlashGpu>, resolve_pipeline: CachedRenderPipelineId, composite_shader: Handle<Shader>, fullscreen: FullscreenShader,
     repeat: Sampler, clamp: Sampler, ubo: UniformBuffer<CloudGpu>, renderer: Entity,
@@ -290,11 +290,21 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
         fragment: Some(FragmentState { shader: assets.load(RESOLVE), targets: vec![target(TextureFormat::Rgba16Float), target(TextureFormat::R16Float)], ..default() }),
         ..default()
     });
+    // The shaft march shares the resolve's pass (same size, no dependency): attachments write, conf, shaft colour, shaft depth.
+    // Each of the two pipelines masks the other's targets; the shaft march's outputs are locations 2 and 3.
+    let masked = |format| Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::empty() });
+    let resolve_shaft_pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some("cloud_resolve_shaft".into()),
+        layout: vec![resolve.clone()],
+        vertex: fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState { shader: assets.load(RESOLVE), targets: vec![target(TextureFormat::Rgba16Float), target(TextureFormat::R16Float), masked(TextureFormat::Rgba16Float), masked(TextureFormat::R32Float)], ..default() }),
+        ..default()
+    });
     let shaft_march = cache.queue_render_pipeline(RenderPipelineDescriptor {
         label: Some("cloud_shaft_march".into()),
         layout: vec![atmo.clone(), cloud.clone(), shaft_layout.clone()],
         vertex: fullscreen.to_vertex_state(),
-        fragment: Some(FragmentState { shader: assets.load(SHAFT), entry_point: Some("main".into()), targets: vec![target(TextureFormat::Rgba16Float), target(TextureFormat::R32Float)], ..default() }),
+        fragment: Some(FragmentState { shader: assets.load(SHAFT), entry_point: Some("main".into()), targets: vec![masked(TextureFormat::Rgba16Float), masked(TextureFormat::R16Float), target(TextureFormat::Rgba16Float), target(TextureFormat::R32Float)], ..default() }),
         ..default()
     });
     let shaft_resolve = cache.queue_render_pipeline(RenderPipelineDescriptor {
@@ -320,7 +330,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
     let renderer = commands.spawn(Name::new("CloudRenderer")).id();
     let shaft_renderer = commands.spawn(Name::new("CloudShaftRenderer")).id();
     commands.insert_resource(CloudRender {
-        atmo, cloud, composite, resolve, march, shadow_layout, shadow_pipeline, shadow_ubo: UniformBuffer::default(), shadow_present_layout, shadow_present_pipeline, shadow_present_ubo: UniformBuffer::default(), storm_ubo: UniformBuffer::default(), flash_ubo: UniformBuffer::default(), resolve_pipeline, composite_shader: assets.load(COMPOSITE), fullscreen: fullscreen.clone(),
+        atmo, cloud, composite, resolve, march, resolve_shaft_pipeline, shadow_layout, shadow_pipeline, shadow_ubo: UniformBuffer::default(), shadow_present_layout, shadow_present_pipeline, shadow_present_ubo: UniformBuffer::default(), storm_ubo: UniformBuffer::default(), flash_ubo: UniformBuffer::default(), resolve_pipeline, composite_shader: assets.load(COMPOSITE), fullscreen: fullscreen.clone(),
         repeat: sampler(AddressMode::Repeat), clamp: sampler(AddressMode::ClampToEdge), ubo: UniformBuffer::default(), renderer,
         composite_pipelines: HashMap::new(),
         shaft_layout, shaft_comp, shaft_march, shaft_resolve, shaft_shader: assets.load(SHAFT_COMP), shaft_ubo: UniformBuffer::default(), shaft_renderer, shaft_pipelines: HashMap::new(),
@@ -522,7 +532,7 @@ fn prepare_bind_groups(
             ubo.0.binding().unwrap(), &tex.scur.default_view, &tex.st.default_view, &tex.sread.default_view, &render.clamp, &tex.cread.default_view,
         )));
         let shaft_comp = device.create_bind_group("cloud_shaft_comp", &cache.get_bind_group_layout(&render.shaft_comp), &BindGroupEntries::sequential((
-            &tex.swrite.default_view, &tex.st.default_view, &render.clamp,
+            if params.shaft.temporal > 0.0 { &tex.swrite.default_view } else { &tex.scur.default_view }, &tex.st.default_view, &render.clamp,
         )));
         commands.entity(e).insert(CloudBindGroups { atmo: atmo_bg, cloud, composite, resolve, shadow, shadow_present, shaft, shaft_resolve, shaft_comp });
     }
@@ -611,38 +621,36 @@ fn clouds_march(
     let Some(pipeline) = cache.get_render_pipeline(render.resolve_pipeline) else { return };
     if skipped("resolve") { return; }
     if let Some(t) = &timing { t.ran.fetch_or(1 << 2, std::sync::atomic::Ordering::Relaxed); }
+    // Rain shafts: half-res march (clouds_shaft.wesl) in the resolve's pass, then the temporal resolve; the item queue_shaft adds draws them later.
+    let shafts = match (&params, &bg.shaft, cache.get_render_pipeline(render.shaft_march), cache.get_render_pipeline(render.shaft_resolve), cache.get_render_pipeline(render.resolve_shaft_pipeline)) {
+        (Some(params), Some(sh), Some(smarch), Some(sres), Some(wide)) if params.shaft.scale > 0.0 && !skipped("shaft") => Some((sh, smarch, sres, wide)),
+        _ => None,
+    };
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-        label: Some("cloud_resolve"), color_attachments: &[attachment(&tex.write), attachment(&tex.cwrite)],
+        label: Some("cloud_resolve"),
+        color_attachments: &if shafts.is_some() { vec![attachment(&tex.write), attachment(&tex.cwrite), attachment(&tex.scur), attachment(&tex.st)] } else { vec![attachment(&tex.write), attachment(&tex.cwrite)] },
         depth_stencil_attachment: None, timestamp_writes: ts(2), occlusion_query_set: None, multiview_mask: None,
     });
-    pass.set_pipeline(pipeline);
+    pass.set_pipeline(shafts.map_or(pipeline, |s| s.3));
     pass.set_bind_group(0, &bg.resolve, &[]);
     pass.draw(0..3, 0..1);
+    let Some((sh, smarch, sres, _)) = shafts else { return };
+    let temporal = params.as_ref().is_some_and(|p| p.shaft.temporal > 0.0);
+    pass.set_pipeline(smarch);
+    pass.set_bind_group(0, &bg.atmo, &[atmo_i.index(), settings_i.index(), transforms_i.index(), view_i.offset]);
+    pass.set_bind_group(1, &bg.cloud, &[]);
+    pass.set_bind_group(2, sh, &[]);
+    pass.draw(0..3, 0..1);
     drop(pass);
-    // Rain shafts: half-res march + temporal resolve, drawn later by queue_shaft's item (clouds_shaft_comp.wesl).
-    if let (Some(params), Some(sh), Some(smarch), Some(sres)) = (&params, &bg.shaft, cache.get_render_pipeline(render.shaft_march), cache.get_render_pipeline(render.shaft_resolve)) {
-        if params.shaft.scale > 0.0 && !skipped("shaft") {
-            if let Some(t) = &timing { t.ran.fetch_or(1 << 3, std::sync::atomic::Ordering::Relaxed); }
-            let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-                label: Some("cloud_shaft_march"), color_attachments: &[attachment(&tex.scur), attachment(&tex.st)],
-                depth_stencil_attachment: None, timestamp_writes: ts(3), occlusion_query_set: None, multiview_mask: None,
-            });
-            pass.set_pipeline(smarch);
-            pass.set_bind_group(0, &bg.atmo, &[atmo_i.index(), settings_i.index(), transforms_i.index(), view_i.offset]);
-            pass.set_bind_group(1, &bg.cloud, &[]);
-            pass.set_bind_group(2, sh, &[]);
-            pass.draw(0..3, 0..1);
-            drop(pass);
-            if let Some(t) = &timing { t.ran.fetch_or(1 << 4, std::sync::atomic::Ordering::Relaxed); }
-            let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-                label: Some("cloud_shaft_resolve"), color_attachments: &[attachment(&tex.swrite)],
-                depth_stencil_attachment: None, timestamp_writes: ts(4), occlusion_query_set: None, multiview_mask: None,
-            });
-            pass.set_pipeline(sres);
-            pass.set_bind_group(0, &bg.shaft_resolve, &[]);
-            pass.draw(0..3, 0..1);
-        }
-    }
+    if !temporal { return; }
+    if let Some(t) = &timing { t.ran.fetch_or(1 << 4, std::sync::atomic::Ordering::Relaxed); }
+    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some("cloud_shaft_resolve"), color_attachments: &[attachment(&tex.swrite)],
+        depth_stencil_attachment: None, timestamp_writes: ts(4), occlusion_query_set: None, multiview_mask: None,
+    });
+    pass.set_pipeline(sres);
+    pass.set_bind_group(0, &bg.shaft_resolve, &[]);
+    pass.draw(0..3, 0..1);
 }
 
 /// Timing span "transparent" begins: an empty pass on the view target, timestamp 10 at its end, so the span is the whole main
