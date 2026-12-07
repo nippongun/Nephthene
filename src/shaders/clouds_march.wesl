@@ -214,7 +214,8 @@ fn body_light(p: vec3<f32>, r: f32, xz: vec2<f32>, alt: f32, l: vec3<f32>, color
         for (var m = 0u; m < tp; m++) {
             let q = l * (start + share * (f32(m) + 0.25 + 0.5 * jit));
             let a = alt + q.y;
-            od += density(xz + q.xz, a, (a - (rb - atmosphere.inner_radius)) / (rt - rb), false, u.light_mean_erode != 0u, max(foot, share)) * share;
+            // The first light_detail segments (25 m, 50 m, ... with light_first_m 25) run the detail erosion, so bumps shade each other; past them the mean erosion stands in for the detail. 0 = base density only (the look before).
+            od += density(xz + q.xz, a, (a - (rb - atmosphere.inner_radius)) / (rt - rb), j < u.light_detail, u.light_mean_erode != 0u && j >= u.light_detail, max(foot, share)) * share;
         }
         start += len;
     }

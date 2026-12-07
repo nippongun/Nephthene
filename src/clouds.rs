@@ -225,6 +225,8 @@ pub(crate) fn drive(
     (m.gpu.ms_a, m.gpu.ms_b, m.gpu.ms_c, m.gpu.ms_fill, m.gpu.ms_k, m.gpu.ms_octaves) = (lk.ms_a, lk.ms_b, lk.ms_c, lk.ms_fill, lk.ms_k, lk.ms_octaves.clamp(1, 8));
     (m.gpu.edge_gain, m.gpu.density_top, m.gpu.base_rise, m.gpu.top_fade, m.gpu.base_erode) = (lk.edge_gain, lk.density_top, Vec2::from(lk.base_rise), Vec2::from(lk.top_fade), lk.base_erode);
     (m.gpu.phase_fwd, m.gpu.phase_back, m.gpu.phase_mix) = (lk.phase_g_fwd, lk.phase_g_back, lk.phase_back_mix);
+    // ponytail: light_detail is clamped to 0..=6 only as a loop-bound guard for the light march's 6 segments, not a look value. Upgrade: if the march takes its segment count from a uniform, drop this clamp.
+    (m.gpu.light_detail, m.gpu.billow_tile) = (lk.light_detail_samples.clamp(0, 6), lk.billow_tile_m);
     let f = &wx.cfg.clouds.far_lod;
     (m.gpu.far_on, m.gpu.far_m, m.gpu.far_samples, m.gpu.far_detail) = (f.enabled as u32 as f32, f.start_m, f.samples.max(1) as f32, f.detail as u32 as f32);
     let p = &wx.cfg.clouds.poster;

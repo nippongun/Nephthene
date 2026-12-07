@@ -1,0 +1,98 @@
+{
+ "clouds": {
+  "light_gain": 6,
+  "ambient_scale": 2.0,
+  "look": {
+   "ambient_occlusion": 0.15,
+   "ms_fill": 0.8,
+   "ms_k": 0.6,
+   "edge_gain": 3,
+   "density_top": 1.2,
+   "base_erode": 0.8,
+   "ambient_cover": 0.15,
+   "phase_g_fwd": 0.9,
+   "phase_back_mix": 0.2,
+   "ambient_density_cap": 0.25,
+   "air_scale": 0.1,
+   "air_scale_far_m": 12000,
+   "cov_boost": 1.0,
+   "billow_tile_m": 1200,
+   "light_detail_samples": 2
+  },
+  "shoulder": 4,
+  "shoulder_limit": 8,
+  "steps": 72,
+  "light_far_taps": 2,
+  "light_mean_erode": true,
+  "opaque_alpha": 0.99,
+  "noise": {
+   "mips": true
+  },
+  "shadow_far_m": 80000,
+  "shadow_far_full_res": true,
+  "formation": {
+   "type_var": 0.2
+  },
+  "far_lod": {
+   "enabled": true,
+   "detail": true
+  },
+  "high": {
+   "enabled": false,
+   "mode": 0,
+   "coverage": 0.5,
+   "optical_depth": 0.8,
+   "gain": 0.05
+  },
+  "detail_strength": 1.4
+ },
+ "map": {
+  "default_px": 512,
+  "default_noise": 1,
+  "default_noise_warp": 0.5,
+  "default_coverage": 0.3,
+  "default_coverage_swing": 0.3,
+  "default_type": 0.4
+ },
+ "sky": {
+  "ground_albedo": [
+   0.45,
+   0.3,
+   0.2
+  ],
+  "mie_scattering": 4e-05
+ },
+ "exposure": [
+  [
+   -14.0,
+   -1.0
+  ],
+  [
+   -8.0,
+   2.5
+  ],
+  [
+   -4.0,
+   6.5
+  ],
+  [
+   0.0,
+   10.0
+  ],
+  [
+   6.0,
+   12.0
+  ],
+  [
+   42.0,
+   13.0
+  ],
+  [
+   90.0,
+   13.5
+  ]
+ ],
+ "rays": {
+  "cloud_block": true
+ }
+}

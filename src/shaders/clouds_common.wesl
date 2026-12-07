@@ -189,6 +189,10 @@ struct Clouds {
     high_shade: f32,
     high_shade_m: f32,
     high_offset: vec2<f32>,
+    // clouds.look.light_detail_samples: the first N of the light march's 6 segments run the detail erosion (clouds_march.wesl body_light).
+    light_detail: u32,
+    // clouds.look.billow_tile_m: tile (m) of the base billows' own erosion, 0 = the base taps' channels (density2_at).
+    billow_tile: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).
@@ -298,10 +302,11 @@ fn base_b(u: Clouds, base_tex: texture_3d<f32>, ns: sampler, p: vec3<f32>, lod: 
     return billow(u, textureSampleLevel(base_tex, ns, q / u.base_tile2, lod));
 }
 // Erosion of the base shape by its own Worley fbm, carving billows (Schneider 2015, clouds.look.base_erode). It only lowers the value,
-// so density2_at's skip_empty bound shape_cdf(a, 1.0) stays an upper bound. ponytail: the octave weights are the detail fbm's
+// so density2_at's skip_empty bound shape_cdf(a, 1.0) stays an upper bound. With billow_tile > 0 it returns t.r: the erosion then happens
+// once in density2_at, at its own scale (billow_tile_m). ponytail: the octave weights are the detail fbm's
 // (0.625/0.25/0.125 as in density2_at); lift into config if they need tuning.
 fn billow(u: Clouds, t: vec4<f32>) -> f32 {
-    if u.base_erode <= 0.0 { return t.r; }
+    if u.base_erode <= 0.0 || u.billow_tile > 0.0 { return t.r; }
     return saturate(remap(t.r, u.base_erode * (1.0 - (t.g * 0.625 + t.b * 0.25 + t.a * 0.125)), 1.0, 0.0, 1.0));
 }
 fn shape_cdf(a: f32, b: f32) -> f32 {
@@ -392,6 +397,15 @@ fn density2_at(u: Clouds, base_tex: texture_3d<f32>, detail_tex: texture_3d<f32>
     if tower {
         h = (alt - u.bottom) / max(tower_depth(u, kind) * sqrt(saturate((bs_col - lo) / max(1.0 - lo, 1e-4))), 50.0);
         g = gradient(u, h, kind);
+    }
+    // Billows at their own scale (clouds.look.billow_tile_m): erosion by the Worley octaves of a separate tap there, so the billows' size is
+    // set apart from the clouds' (Schneider 2015). It fades in over the lowest quarter of the type's profile so the base stays flat. It only
+    // lowers bs, so the skip_empty bound above (shape_cdf(a, 1) x g <= lo) still holds. ponytail: the quarter, the tap offset and the octave
+    // weights (the detail fbm's) are fixed; lift into config if they need tuning.
+    if u.billow_tile > 0.0 && u.base_erode > 0.0 {
+        let w = textureSampleLevel(base_tex, ns, pb / u.billow_tile + vec3(0.53, 0.29, 0.71), tap_lod(u, base_tex, fp, u.billow_tile));
+        let keep = smoothstep(0.0, 0.25, saturate(h_shell) / profile_top(kind));
+        bs = saturate(remap(bs, u.base_erode * keep * (1.0 - (w.g * 0.625 + w.b * 0.25 + w.a * 0.125)), 1.0, 0.0, 1.0));
     }
     var c = saturate(remap(bs * g, lo, 1.0, 0.0, 1.0));
     // Coverage is the vertical cloud fraction (clouds.column_cover). The base shape is uniform per level, so the threshold passes the

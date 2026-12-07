@@ -107,6 +107,11 @@
     "mie_absorption": 0.000002,
     "mie_asymmetry": 0.8,
     "mie_scale_height_km": 1.6,
+    "ground_albedo": [
+      0.3,
+      0.3,
+      0.3
+    ],
     "msaa_fix": true,
     "sun_occlusion": true,
     "occlusion_keep": 0.2,
@@ -154,6 +159,11 @@
       0.3,
       0.25
     ],
+    "default_noise": 0.0,
+    "default_noise_cells": 8,
+    "default_noise_octaves": 4,
+    "default_noise_warp": 0.0,
+    "default_noise_seed": 1,
     "advect": 1.0,
     "wrap": true,
     "start_shift_m": [
@@ -257,7 +267,9 @@
       "ambient_density_cap": 0.0,
       "air_scale": 1.0,
       "air_scale_far_m": 0.0,
-      "lod_bias": 0.0
+      "lod_bias": 0.0,
+      "light_detail_samples": 0,
+      "billow_tile_m": 0.0
     },
     "edge_lod": {
       "enabled": false,
