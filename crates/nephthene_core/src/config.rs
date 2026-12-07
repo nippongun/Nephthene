@@ -717,6 +717,20 @@ pub struct Shafts {
     pub lean_intensity: f32,
     /// Lighting: grey rain albedo, cloud-above optical depth scale, march steps.
     pub albedo: f32, pub light_od: f32, pub steps: f32,
+    /// Temporal resolve of the half-res shaft march (history, reprojection, 3x3 clamp): one render pass more. Off: the composite shows the raw march,
+    /// whose per-pixel jitter then stays fixed on screen instead of averaging away.
+    pub temporal: bool,
+    /// Shafts inside a storm: its rain curtain is cut into columns on a lattice of `cell_m` (m, 0 = one curtain, the red arm) laid in the storm's own frame, so they move with
+    /// it. A site carries a shaft with probability `cell_fill`; its centre is jittered by `cell_jitter` of the spacing, its radius is `cell_r_lo..cell_r_hi` of the spacing, edge
+    /// softness `cell_soft` of the radius; between shafts the curtain keeps `cell_gap` of its strength. `cell_jitter + cell_r_hi` must stay <= 1 (the march looks at the 2 x 2 sites around a point).
+    pub cell_m: f32, pub cell_fill: f32, pub cell_jitter: f32, pub cell_r_lo: f32, pub cell_r_hi: f32, pub cell_soft: f32, pub cell_gap: f32,
+    /// The shaft's depth against the scene: where its optical depth along the ray reaches this. Jitter-free, so a near tree is not hazed in a dither pattern by the first
+    /// jittered sample's depth. 0 = the first dense sample (the red arm).
+    pub front_od: f32,
+    /// A column fades out over this many metres below the cloud base (a storm cell's own base under a storm), so it hangs from the cloud instead of ending in a flat cut. 0 = the cut.
+    pub top_fade_m: f32,
+    /// The composite blurs the half-res shaft buffer with 5 x 5 bilinear taps this many half-res texels apart (1 = the footprints tile, wider leaves a lattice; soft edges, no march grain). 0 = the raw buffer.
+    pub blur: f32,
     /// Test red arm: the shaft lean follows the live (gusting) drop lean instead of the mean wind's shear lean, so the columns swing with every gust.
     pub gust_lean: bool,
 }
@@ -724,7 +738,7 @@ impl Default for Shafts {
     fn default() -> Self {
         Shafts { sigma: 0.016, near_m: 50.0, fade_m: 250.0, max_m: 14000.0, xz_m: 1100.0, y_m: 6000.0, ground_keep: 0.4, cloud_lo: 0.05, cloud_hi: 0.4,
                  streak_lo: 0.3, streak_hi: 0.7, gap: 0.05, shear_frac: 0.1, slant_tau_s: 20.0, lean_intensity: 0.7, albedo: 0.6, light_od: 0.03, steps: 80.0,
-                 gust_lean: false }
+                 temporal: true, cell_m: 2400.0, cell_fill: 0.65, cell_jitter: 0.3, cell_r_lo: 0.2, cell_r_hi: 0.38, cell_soft: 0.5, cell_gap: 0.04, front_od: 0.3, top_fade_m: 0.0, blur: 0.0, gust_lean: false }
     }
 }
 
@@ -795,6 +809,8 @@ pub struct RainCfg {
     pub shutter_s: f32,
     /// Fraction of the wind speed a drop drifts at, and the cap on that drift (m/s).
     pub wind_drift: f32, pub wind_drift_max: f32,
+    /// Slew time (s) of the drop and flake velocity toward the mean wind (gusts excluded): the lean follows the smoothed wind, so a drop never turns back.
+    pub lean_tau_s: f32,
     /// Fall speed (m/s) at intensity 0 and the added speed at intensity 1.
     pub fall_min_mps: f32, pub fall_gain_mps: f32,
     /// Precip below `precip_lo` is dry, `precip_hi` is full; coverage below `cover_lo` starves it, `cover_hi` is enough cloud.
@@ -848,7 +864,7 @@ impl Default for RainCfg {
         // Snow values: untuned.
         RainCfg {
             enabled: true, half_m: 40.0, height_m: 30.0, max_streaks: 24000, max_splashes: 6000, splash_life_s: 0.45, streak_width_m: 0.012, streak_alpha: 0.55, splash_alpha: 0.5,
-            shutter_s: 1.0 / 20.0, wind_drift: 0.8, wind_drift_max: 12.0, fall_min_mps: 5.0, fall_gain_mps: 4.0,
+            shutter_s: 1.0 / 20.0, wind_drift: 0.8, wind_drift_max: 12.0, lean_tau_s: 10.0, fall_min_mps: 5.0, fall_gain_mps: 4.0,
             precip_lo: 0.1, precip_hi: 0.9, cover_lo: 0.3, cover_hi: 0.6, min_intensity: 0.02,
             wet_up_per_s: 1.0 / 40.0, dry_per_s: 1.0 / 240.0, wet_threshold: 0.05, wet_darken: 0.35, wet_roughness: 0.35, wet_reflectance: 0.5,
             light_gain: 1.0, sun_share: 0.65, sky_share: 0.35, night_floor: 0.04, cloud_dim: 0.8, level_scale: 1.2, light_color: [1.0, 0.98, 0.95],

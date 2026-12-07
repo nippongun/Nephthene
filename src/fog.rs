@@ -30,7 +30,7 @@ impl Plugin for FogPlugin {
         render::plugin(app);
         app.init_resource::<FogState>()
             .add_systems(PostStartup, spawn.after(crate::sky::setup))
-            .add_systems(Update, (depth_readable, (bake, drive).chain().in_set(crate::NephtheneSet::Drive).after(crate::NephtheneSet::Tick)));
+            .add_systems(Update, (depth_readable, (ground_sync, bake, drive).chain().in_set(crate::NephtheneSet::Drive).after(crate::NephtheneSet::Tick)));
     }
 }
 
@@ -67,6 +67,17 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>, ground: Opti
         timing: wx.cfg.clouds.pass_timing,
     });
     commands.insert_resource(Baker { grid: Arc::new(grid), terrain: ground.is_some(), field: None, m: vec![], alt: vec![], task: None, pending_h: 0.0, since: 0.0, key: None, cfg: None });
+}
+
+/// A host that builds its terrain after startup replaces [`crate::rain::Ground`]: the fog's height grid, its uniform and its texture follow, and the
+/// per-texel state starts over on the new terrain (a bake in flight was made on the old one and is dropped).
+fn ground_sync(ground: Option<Res<crate::rain::Ground>>, mut b: ResMut<Baker>, mut params: ResMut<FogParams>, mut images: ResMut<Assets<Image>>) {
+    let Some(ground) = ground.filter(|g| g.is_changed()) else { return };
+    let grid = &ground.0;
+    let g_y0 = grid.y.iter().cloned().fold(f32::MAX, f32::min);
+    (params.gpu.g_min, params.gpu.g_cell, params.gpu.g_w, params.gpu.g_h, params.gpu.g_y0) = (Vec2::new(grid.min_x, grid.max_z), grid.cell_m, grid.w, grid.h, g_y0);
+    let _ = images.insert(&params.ground, image(grid.w, grid.h, TextureFormat::R16Float, grid.y.iter().flat_map(|&v| f::f16_bits(v - g_y0).to_le_bytes()).collect()));
+    (b.grid, b.terrain, b.field, b.task, b.key, b.cfg) = (Arc::new(grid.clone()), true, None, None, None, None);
 }
 
 /// The pass reads the scene depth: the atmosphere camera's depth texture must be bindable.
@@ -203,4 +214,31 @@ fn drive(
     g.occ_on = (sky.sun_occlusion && (g.occ_terrain > 0.0 || g.occ_cloud > 0.0 || sky.scene_shadow)) as u32 as f32;
     if let Some(h) = cookie { params.cookie = h; }
     if let Some(h) = cookie_far { params.cookie_far = h; }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A replaced `Ground` must reach the fog's height uniform, its texture and the baker (which starts over).
+    #[test]
+    fn a_replaced_ground_reaches_the_fog_baker() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut images = Assets::<Image>::default();
+        let tex = images.add(image(1, 1, TextureFormat::R16Float, vec![0; 2]));
+        world.insert_resource(images);
+        world.insert_resource(FogParams { gpu: FogGpu::default(), map: Handle::default(), ground: tex.clone(), cookie: Handle::default(), cookie_far: Handle::default(), noise: Handle::default(),
+            render_scale: 0.25, temporal_alpha: 0.1, still_px: 0.5, cut_deg: 0.0, cut_m: 0.0, timing: false });
+        let flat = crate::rain::ground_grid(None);
+        world.insert_resource(Baker { grid: Arc::new(flat), terrain: false, field: None, m: vec![], alt: vec![], task: None, pending_h: 0.0, since: 0.0, key: Some([0.0; 10]), cfg: None });
+        let hills = w::rain::HeightGrid { min_x: -12.5, max_z: 12.5, cell_m: 5.0, w: 5, h: 5, y: (0..25).map(|i| i as f32).collect() };
+        world.insert_resource(crate::rain::Ground(hills));
+        world.run_system_once(ground_sync).unwrap();
+        let g = &world.resource::<FogParams>().gpu;
+        assert_eq!((g.g_w, g.g_h, g.g_cell, g.g_min), (5, 5, 5.0, Vec2::new(-12.5, 12.5)));
+        let b = world.resource::<Baker>();
+        assert!(b.terrain && b.grid.w == 5 && b.key.is_none(), "the baker starts over on the new terrain");
+        assert_eq!(world.resource::<Assets<Image>>().get(&tex).unwrap().width(), 5, "the height texture is the new grid");
+    }
 }

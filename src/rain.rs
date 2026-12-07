@@ -45,7 +45,7 @@ impl Plugin for RainPlugin {
         // Off: no quads and no rain systems, so nothing runs per frame. RainState stays at rest (intensity 0, wetness 0).
         if enabled {
             app.add_systems(PostStartup, spawn.after(crate::sky::setup))
-                .add_systems(Update, (roofs, state.before(crate::NephtheneSet::Drive), drive).chain().after(crate::NephtheneSet::Tick));
+                .add_systems(Update, (ground_sync, roofs, state.before(crate::NephtheneSet::Drive), drive).chain().after(crate::NephtheneSet::Tick));
         }
     }
 }
@@ -55,7 +55,7 @@ impl Plugin for RainPlugin {
 #[derive(Component)]
 pub struct Shelter;
 
-/// Optional terrain heights the rain and rain shafts stop on; absent = flat 0. Insert before PostStartup.
+/// Optional terrain heights the rain and rain shafts stop on; absent = flat 0. Replace it when the terrain changes: the rain follows it, and `Surfaces` reads it at once.
 #[derive(Resource)]
 pub struct Ground(pub r::HeightGrid);
 
@@ -76,12 +76,12 @@ impl Roofs {
     }
 }
 
-/// Live rain. `intensity` 0..1 at the camera, `wetness` 0..1 of the ground, `vel` the drop velocity (m/s). `snow_vel` the flake velocity (m/s),
+/// Live rain. `intensity` 0..1 at the camera, `wetness` 0..1 of the ground, `vel` the drop velocity (m/s: the mean wind's lean, slewed, so gusts never turn a drop back; `drift` is its integral, what the quads are placed by). `snow_vel` the flake velocity (m/s, same lean; `snow_drift` its integral),
 /// `kind` the precipitation kind 0 rain .. 1 snow (sleet between) at the camera, `sheltered` the camera stands under a [`Shelter`]. `panel` is the panel toggle's
 /// forced precip, `force` is the config's `rain.force`; either replaces the map. `snow_cover` 0..1 the ground's snow from the live
 /// model. These are values at the camera; [`Surfaces`] gives wetness and snow at a chosen (x, z), with roofs and the climate map folded in.
 #[derive(Resource, Default, Clone, Debug)]
-pub struct RainState { pub intensity: f32, pub wetness: f32, pub snow_cover: f32, pub vel: Vec3, pub snow_vel: Vec3, pub kind: f32, pub sheltered: bool, pub panel: Option<f32>, pub force: Option<f32> }
+pub struct RainState { pub intensity: f32, pub wetness: f32, pub snow_cover: f32, pub vel: Vec3, pub snow_vel: Vec3, pub drift: Vec3, pub snow_drift: Vec3, pub kind: f32, pub sheltered: bool, pub panel: Option<f32>, pub force: Option<f32> }
 impl RainState {
     pub fn slant_deg(&self) -> f32 { r::slant_deg(self.vel) }
     pub fn source(&self) -> &'static str { if self.panel.is_some() { "panel" } else if self.force.is_some() { "config rain.force" } else { "weather map" } }
@@ -98,6 +98,7 @@ struct RainGpu {
     g_min: Vec2, g_cell: f32, g_w: u32, g_h: u32,
     snow_vel: Vec3, kind: f32, flake: f32, flake_alpha: f32, flutter_m: f32, flutter_hz: f32, snow_half: f32,
     s_min: Vec2, s_cell: f32, s_w: u32, s_h: u32,
+    drift: Vec3, snow_drift: Vec3,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -157,6 +158,21 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
     commands.insert_resource(Roofs { grid: roofs, tex: roof_tex, boxes: Vec::new() });
 }
 
+/// A host that builds its terrain after startup replaces [`Ground`]: the streaks, the splashes, the rain shafts and the clouds' terrain test follow the new heights.
+fn ground_sync(ground: Option<Res<Ground>>, mut mats: ResMut<Assets<RainMaterial>>, mut images: ResMut<Assets<Image>>, clouds: Option<ResMut<crate::clouds::CloudParams>>) {
+    let Some(ground) = ground.filter(|g| g.is_changed()) else { return };
+    let g = &ground.0;
+    if let Some(mut p) = clouds {
+        (p.gpu.g_min, p.gpu.g_cell, p.gpu.g_w, p.gpu.g_h) = (Vec2::new(g.min_x, g.max_z), g.cell_m, g.w, g.h);
+        (p.shaft.g_min, p.shaft.g_cell, p.shaft.g_w, p.shaft.g_h) = (Vec2::new(g.min_x, g.max_z), g.cell_m, g.w, g.h);
+        if let Some(mut img) = images.get_mut(&p.ground) { *img = ground_image(g); }
+    }
+    for (_, m) in mats.iter_mut() {
+        (m.gpu.g_min, m.gpu.g_cell, m.gpu.g_w, m.gpu.g_h) = (Vec2::new(g.min_x, g.max_z), g.cell_m, g.w, g.h);
+        if let Some(mut img) = images.get_mut(&m.ground) { *img = ground_image(g); }
+    }
+}
+
 /// Rebuilds the roof grid when a [`Shelter`] is added, moved, resized or removed (bounding boxes come from Bevy's `Aabb`).
 fn roofs(all: Query<(&Aabb, &GlobalTransform), With<Shelter>>, changed: Query<(), (With<Shelter>, Or<(Changed<Aabb>, Changed<GlobalTransform>)>)>,
     mut removed: RemovedComponents<Shelter>, wx: Res<Weather>, roofs: Option<ResMut<Roofs>>, mut images: ResMut<Assets<Image>>) {
@@ -178,10 +194,17 @@ fn state(time: Res<Time>, wx: Res<Weather>, mut rain: ResMut<RainState>, cam: Qu
     let force = rain.panel.or(rain.force);
     let c = &wx.cfg.rain;
     rain.intensity = r::intensity(c, &wx.here, force);
-    // The live wind (panel override included) plus the storms' gust front.
-    rain.vel = r::velocity(c, wx.wind + Vec3::new(wx.storm.outflow.x, 0.0, wx.storm.outflow.y), rain.intensity);
+    // The lean follows the mean wind (no gust) plus the storms' outflow, slewed: the quads sit at the integral of this velocity, so a gust
+    // can sway the field slowly but never moves a drop back.
+    let (dt, tau) = (time.delta_secs(), c.lean_tau_s);
+    let mean = w::wind(&w::Wind { gust: 0.0, ..wx.cfg.wind.clone() }, 0.0);
+    let lean = r::lean_wind(mean, wx.storm.outflow);
+    rain.vel = r::slew_vel(rain.vel, r::velocity(c, lean, rain.intensity), tau, dt);
+    let wrap = Vec3::new(2.0 * c.half_m, c.height_m, 2.0 * c.half_m);
+    rain.drift = r::drift_step(rain.drift, rain.vel, dt, wrap);
     rain.kind = r::kind(c, wx.air.precip_kind);
-    rain.snow_vel = r::snow_velocity(c, wx.wind + Vec3::new(wx.storm.outflow.x, 0.0, wx.storm.outflow.y));
+    rain.snow_vel = r::slew_vel(rain.snow_vel, r::snow_velocity(c, lean), tau, dt);
+    rain.snow_drift = r::drift_step(rain.snow_drift, rain.snow_vel, dt, Vec3::new(2.0 * c.snow_half_m, c.height_m, 2.0 * c.snow_half_m));
     // Snow does not wet the ground: only the liquid share counts.
     rain.wetness = r::wetness_step(c, rain.wetness, r::liquid(rain.intensity, rain.kind), time.delta_secs());
     rain.snow_cover = r::snow_cover_step(c, rain.snow_cover, rain.intensity, rain.kind, wx.air.temp_c, time.delta_secs());
@@ -206,6 +229,7 @@ fn drive(time: Res<Time>, wx: Res<Weather>, rain: Res<RainState>, roofs: Option<
         let g = &mut mat.gpu;
         (g.light, g.time, g.vel, g.len, g.sun_dir, g.intensity, g.ground_y) =
             (light, time.elapsed_secs() % 4096.0, rain.vel, r::streak_len(c, rain.vel), w::dir(el, az), rain.intensity, 0.0);
+        (g.drift, g.snow_drift) = (rain.drift, rain.snow_drift);
         (g.snow_vel, g.kind, g.flake, g.flake_alpha, g.flutter_m, g.flutter_hz, g.snow_half) = (rain.snow_vel, rain.kind, c.flake_m, c.flake_alpha, c.flutter_m, c.flutter_hz, c.snow_half_m);
         if let Some(s) = roofs.as_deref() { (g.s_min, g.s_cell, g.s_w, g.s_h) = (Vec2::new(s.grid.min_x, s.grid.max_z), s.grid.cell_m, s.grid.w, s.grid.h); }
         // Splashes come from the liquid share only.
@@ -270,5 +294,28 @@ mod roof_tests {
         assert!(roofs.update(vec![moved], cell, max, &mut images), "a moved roof must rebuild");
         assert!(roofs.update(vec![], cell, max, &mut images), "a removed roof must rebuild");
         assert!(roofs.grid.top(-3538.0, 339.5) < top, "the removed roof is gone from the grid");
+    }
+
+    /// A replaced `Ground` must reach the streak material's uniform and its height texture.
+    #[test]
+    fn a_replaced_ground_reaches_the_rain_material() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut images = Assets::<Image>::default();
+        let tex = images.add(ground_image(&r::HeightGrid::flat(0.0)));
+        let mut mats = Assets::<RainMaterial>::default();
+        let m = mats.add(RainMaterial { gpu: RainGpu::default(), ground: tex.clone(), shelter: Handle::default() });
+        world.insert_resource(images);
+        world.insert_resource(mats);
+        world.insert_resource(Ground(r::HeightGrid::flat(0.0)));
+        world.run_system_once(ground_sync).unwrap();
+        let hills = r::HeightGrid { min_x: -12.5, max_z: 12.5, cell_m: 5.0, w: 5, h: 5, y: (0..25).map(|i| i as f32).collect() };
+        world.insert_resource(Ground(hills.clone()));
+        world.run_system_once(ground_sync).unwrap();
+        let mats = world.resource::<Assets<RainMaterial>>();
+        let g = &mats.get(&m).unwrap().gpu;
+        assert_eq!((g.g_w, g.g_h, g.g_cell, g.g_min), (5, 5, 5.0, Vec2::new(-12.5, 12.5)));
+        let img = world.resource::<Assets<Image>>().get(&tex).unwrap();
+        assert_eq!(img.width() * img.height(), 25, "the height texture is the new grid");
     }
 }

@@ -35,6 +35,8 @@ struct Rain {
     s_cell: f32,
     s_w: u32,
     s_h: u32,
+    drift: vec3<f32>,   // integral of vel: the quads' place, so a changing wind never moves a drop back
+    snow_drift: vec3<f32>,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -112,9 +114,9 @@ fn vertex(@location(0) v: vec3<f32>) -> VOut {
             // ponytail: 6.283185307 is tau; the one-pixel floor and the disc profile in `fragment` are shape constants like the streak's.
             let a = 6.283185307 * (u.flutter_hz * u.time + hash01(fq * 4u + 1u));
             let fs = 2.0 * u.snow_half;
-            let fx = cam.x - u.snow_half + rem(b0 * fs + u.snow_vel.x * u.time - cam.x, fs);
-            let fz = cam.z - u.snow_half + rem(b2 * fs + u.snow_vel.z * u.time - cam.z, fs);
-            let pos = vec3<f32>(fx + u.flutter_m * sin(a), floor_h(vec2<f32>(fx, fz)) + u.ground_y + rem(b1 * u.height + u.snow_vel.y * u.time, u.height), fz + u.flutter_m * cos(a));
+            let fx = cam.x - u.snow_half + rem(b0 * fs + u.snow_drift.x - cam.x, fs);
+            let fz = cam.z - u.snow_half + rem(b2 * fs + u.snow_drift.z - cam.z, fs);
+            let pos = vec3<f32>(fx + u.flutter_m * sin(a), floor_h(vec2<f32>(fx, fz)) + u.ground_y + rem(b1 * u.height + u.snow_drift.y, u.height), fz + u.flutter_m * cos(a));
             let dist = max(length(cam - pos), 0.1);
             let fpx = dist * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
             let r = max(0.5 * u.flake, fpx);
@@ -131,9 +133,9 @@ fn vertex(@location(0) v: vec3<f32>) -> VOut {
             o.flake = 1.0;
             return o;
         }
-        let hx = cam.x - u.half + rem(b0 * s + u.vel.x * u.time - cam.x, s);
-        let hz = cam.z - u.half + rem(b2 * s + u.vel.z * u.time - cam.z, s);
-        let head = vec3<f32>(hx, floor_h(vec2<f32>(hx, hz)) + u.ground_y + rem(b1 * u.height + u.vel.y * u.time, u.height), hz);
+        let hx = cam.x - u.half + rem(b0 * s + u.drift.x - cam.x, s);
+        let hz = cam.z - u.half + rem(b2 * s + u.drift.z - cam.z, s);
+        let head = vec3<f32>(hx, floor_h(vec2<f32>(hx, hz)) + u.ground_y + rem(b1 * u.height + u.drift.y, u.height), hz);
         let dir = normalize(u.vel);
         let tail = head - dir * u.len;
         let mid = 0.5 * (head + tail);
