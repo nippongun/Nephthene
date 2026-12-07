@@ -303,6 +303,8 @@
     "cell_soft": 0.5,
     "cell_gap": 0.04,
     "front_od": 0.3,
+    "top_fade_m": 0.0,
+    "blur": 0.0,
     "gust_lean": false
   },
   "rays": {

@@ -114,8 +114,8 @@ pub struct ShadowPresentGpu { pub shift: Vec2, pub t: f32, pub soft: f32 }
 /// Uniform for clouds_shaft.wesl (field order identical in the shader): rain-shaft lean, on/off, and the ground height grid.
 #[derive(Clone, Copy, Default, ShaderType)]
 pub struct ShaftGpu {
-    pub slant: Vec2, pub scale: f32, pub g_cell: f32,
-    pub g_min: Vec2, pub g_w: u32, pub g_h: u32,
+    pub blur: f32, pub scale: f32, pub slant: Vec2,
+    pub g_cell: f32, pub g_min: Vec2, pub g_w: u32, pub g_h: u32,
     /// rain.precip_lo/hi and shafts.*: see clouds_shaft.wesl `Shaft`.
     pub precip_lo: f32, pub precip_hi: f32, pub sigma: f32, pub near_m: f32,
     pub fade_m: f32, pub max_m: f32, pub xz_m: f32, pub y_m: f32,
@@ -124,6 +124,7 @@ pub struct ShaftGpu {
     pub steps: f32, pub temporal: f32,
     pub cell_m: f32, pub cell_fill: f32, pub cell_jitter: f32, pub cell_r_lo: f32,
     pub cell_r_hi: f32, pub cell_soft: f32, pub cell_gap: f32, pub front_od: f32,
+    pub top_fade_m: f32,
 }
 
 /// Uniform at cloud bind group binding 6 (clouds_common.wesl `Storms`): live cell count and `nephthene_core::storm::pack`'s 4 vec4 per cell, world xz.
@@ -255,6 +256,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
     )));
     let shaft_comp = BindGroupLayoutDescriptor::new("cloud_shaft_comp", &BindGroupLayoutEntries::sequential(S::FRAGMENT, (
         texture_2d(TextureSampleType::default()), texture_2d(TextureSampleType::Float { filterable: false }), sampler(SamplerBindingType::Filtering),
+        uniform_buffer::<ShaftGpu>(false),
     )));
     let shadow_layout = BindGroupLayoutDescriptor::new("cloud_shadow", &BindGroupLayoutEntries::sequential(S::FRAGMENT, (uniform_buffer::<ShadowGpu>(false),)));
     let shadow_pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
@@ -410,9 +412,12 @@ fn prepare_textures_and_uniform(
     }
 }
 
+/// A view the cloud and shaft draws can read: bind groups from a pocket the camera has left stay on it after Bevy drops its atmosphere, and a draw on such a view fails every frame.
+type DrawableCloudView = (With<CloudBindGroups>, With<ExtractedAtmosphere>, With<DynamicUniformIndex<GpuAtmosphere>>, With<DynamicUniformIndex<GpuAtmosphereSettings>>, With<AtmosphereTransformsOffset>);
+
 fn queue_composite(
     render: Option<ResMut<CloudRender>>, draw_functions: Res<DrawFunctions<Transparent3d>>, cache: Res<PipelineCache>,
-    mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>, views: Query<(&ExtractedView, &Msaa, &ViewTarget), With<CloudBindGroups>>,
+    mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>, views: Query<(&ExtractedView, &Msaa, &ViewTarget), DrawableCloudView>,
 ) {
     let Some(mut render) = render else { return };
     let draw_function = draw_functions.read().get_id::<(SetItemPipeline, DrawCloudComposite)>().unwrap();
@@ -455,7 +460,7 @@ fn queue_composite(
 /// The rain shafts: a second fullscreen item right after the cloud composite, depth-tested with its own fragment depth (clouds_shaft.wesl).
 fn queue_shaft(
     render: Option<ResMut<CloudRender>>, draw_functions: Res<DrawFunctions<Transparent3d>>, cache: Res<PipelineCache>,
-    mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>, views: Query<(&ExtractedView, &Msaa, &ViewTarget), With<CloudBindGroups>>, params: Option<Res<CloudParams>>,
+    mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>, views: Query<(&ExtractedView, &Msaa, &ViewTarget), DrawableCloudView>, params: Option<Res<CloudParams>>,
 ) {
     let Some(mut render) = render else { return };
     let shafts_on = params.is_some_and(|p| p.shaft.scale > 0.0);
@@ -529,12 +534,13 @@ fn prepare_bind_groups(
             )))),
             _ => None,
         };
-        let shaft = render.shaft_ubo.binding().map(|b| device.create_bind_group("cloud_shaft", &cache.get_bind_group_layout(&render.shaft_layout), &BindGroupEntries::sequential((b, &ground.texture_view))));
+        let Some(shaft_ubo) = render.shaft_ubo.binding() else { continue };
+        let shaft = Some(device.create_bind_group("cloud_shaft", &cache.get_bind_group_layout(&render.shaft_layout), &BindGroupEntries::sequential((shaft_ubo.clone(), &ground.texture_view))));
         let shaft_resolve = device.create_bind_group("cloud_shaft_resolve", &cache.get_bind_group_layout(&render.resolve), &BindGroupEntries::sequential((
             ubo.0.binding().unwrap(), &tex.scur.default_view, &tex.st.default_view, &tex.sread.default_view, &render.clamp, &tex.cread.default_view,
         )));
         let shaft_comp = device.create_bind_group("cloud_shaft_comp", &cache.get_bind_group_layout(&render.shaft_comp), &BindGroupEntries::sequential((
-            if params.shaft.temporal > 0.0 { &tex.swrite.default_view } else { &tex.scur.default_view }, &tex.st.default_view, &render.clamp,
+            if params.shaft.temporal > 0.0 { &tex.swrite.default_view } else { &tex.scur.default_view }, &tex.st.default_view, &render.clamp, shaft_ubo,
         )));
         commands.entity(e).insert(CloudBindGroups { atmo: atmo_bg, cloud, composite, resolve, shadow, shadow_present, shaft, shaft_resolve, shaft_comp });
     }
