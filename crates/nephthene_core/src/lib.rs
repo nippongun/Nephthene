@@ -20,6 +20,7 @@ pub mod climate;
 pub mod cycle;
 pub mod terrain;
 pub mod high_layer;
+pub(crate) mod mapgen;
 pub use config::{AirCfg, Clock, ClimateCfg, Clouds, Config, Fog, MapCfg, Moon, OroCfg, RainCfg, Shafts, Sky, Stars, Wind};
 use serde::Deserialize;
 
@@ -68,11 +69,13 @@ impl WeatherMap {
         let n = m.default_px.max(2);
         let ext = m.default_extent_m;
         let mut rgba = Vec::with_capacity((n * n * 4) as usize);
+        let field = (m.default_noise > 0.0).then(|| mapgen::coverage_field(n, m.default_noise_cells, m.default_noise_octaves, m.default_noise_warp, m.default_noise_seed));
         for j in 0..n {
             for i in 0..n {
                 let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
                 let (cy, ph, bl) = (m.default_cycles, m.default_phase, m.default_blob);
                 let swell = (std::f32::consts::TAU * cy[0] * u + ph[0]).sin() * (std::f32::consts::TAU * cy[1] * v + ph[1]).sin();
+                let swell = match &field { Some(f) => (1.0 - m.default_noise) * swell + m.default_noise * f[(j * n + i) as usize], None => swell };
                 let cov = (m.default_coverage + m.default_coverage_swing * swell).clamp(0.0, 1.0);
                 let wrap = |d: f32| d - d.round();
                 let blob = (1.0 - wrap(u - bl[0]).hypot(wrap(v - bl[1])) / bl[2]).clamp(0.0, 1.0);

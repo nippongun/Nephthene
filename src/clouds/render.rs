@@ -138,6 +138,10 @@ pub struct CloudGpu {
     pub column_taper: f32,
     /// clouds.high: darkening of a cell's side away from the sun, the distance (m) of the second read of the field for it, the field's offset (m). See clouds_composite.wesl `high_layer`.
     pub high_shade: f32, pub high_shade_m: f32, pub high_offset: Vec2,
+    /// clouds.look.light_detail_samples: the first N of the light march's 6 segments run the detail erosion (clamped to 0..=6 in clouds.rs; clouds_march.wesl body_light).
+    pub light_detail: u32,
+    /// clouds.look.billow_tile_m: tile (m) of the base billows' own erosion, 0 = the base taps' channels (clouds_common.wesl density2_at).
+    pub billow_tile: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.

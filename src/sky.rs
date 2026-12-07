@@ -111,7 +111,7 @@ pub(crate) fn setup(
         falloff: Falloff::Exponential { scale: s.mie_scale_height_km / 60.0 }, phase: PhaseFunction::Mie { asymmetry: s.mie_asymmetry },
     };
     // ponytail: 256x256 LUT size is Bevy's own default for the earth medium.
-    commands.spawn(Atmosphere::earth(media.add(m)));
+    commands.spawn(Atmosphere { ground_albedo: Vec3::from(s.ground_albedo), ..Atmosphere::earth(media.add(m)) });
     let mo = &wx.cfg.moon;
     commands.spawn((Name::new("Moon"), Moon, DirectionalLight { illuminance: 0.0, shadow_maps_enabled: false, ..default() },
         SunDisk { angular_size: mo.angular_size_deg.to_radians(), intensity: 1.0 }));

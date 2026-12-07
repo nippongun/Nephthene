@@ -327,6 +327,35 @@ fn cost_clouds_look_knobs() {
     finish("COST clouds look knobs", f);
 }
 
+// ---------------------------------------------------------------- light detail
+
+/// Budget over the defaults frame: 2 detail taps per light segment run with detail, about 4 extra taps per lit eye sample against about
+/// 18-24 (docs/research/clouds_quality.md item 5 estimated +0.3-0.45 ms). 0.5 ms is that estimate's top plus a margin: the gate's
+/// uncertainty decides the close calls, not this number.
+const LIGHT_DETAIL_MS: f64 = 0.5;
+
+/// The light detail knob (`clouds.look.light_detail_samples` 2, shafts off in every arm) costs at most LIGHT_DETAIL_MS over the defaults
+/// frame. Red arm: `light_detail_samples` 6 (every light segment runs detail, the most the clamp allows) must read above the budget, otherwise
+/// the gate cannot fail.
+#[test]
+#[ignore = "manual gate"]
+fn cost_clouds_light_detail() {
+    if skip() { return; }
+    let r = arms(&[
+        ("cost_light_detail_none", &["clouds.enabled=false", "clouds.shaft_scale=0"], false), ("cost_light_detail_defaults", &["clouds.shaft_scale=0"], false),
+        ("cost_light_detail_on", &["clouds.shaft_scale=0", "clouds.look.light_detail_samples=2"], false),
+        ("cost_light_detail_red", &["clouds.shaft_scale=0", "clouds.look.light_detail_samples=6"], false),
+    ]);
+    let (off, defaults, on, red) = (diff(r[1], r[0]), Cost { ms: r[1].ms, unc: r[1].spread }, Cost { ms: r[2].ms, unc: r[2].spread }, Cost { ms: r[3].ms, unc: r[3].spread });
+    let limit = Cost { ms: r[1].ms + LIGHT_DETAIL_MS, unc: r[1].spread };
+    println!("COST clouds light detail: clouds {off} ms over none; defaults frame {defaults}, light_detail_samples 2 frame {on} ms (budget <= defaults + {LIGHT_DETAIL_MS} = {limit}); red arm (samples 6) frame {red}");
+    if software() { return; }
+    let mut f = vec![];
+    at_most(&mut f, "light detail on (frame)", on, limit);
+    red_above(&mut f, red, limit);
+    finish("COST clouds light detail", f);
+}
+
 // ---------------------------------------------------------------- cloud look presets
 
 /// Preset F of docs/plans/cloud_look_4.md as `--set` values, with its two cost levers given: `steps` (F 144) and `light_far_taps` (F 8).

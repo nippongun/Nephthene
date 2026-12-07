@@ -168,6 +168,9 @@ impl Default for Stars {
 #[serde(default)]
 pub struct Sky {
     pub mie_scattering: f32, pub mie_absorption: f32, pub mie_asymmetry: f32, pub mie_scale_height_km: f32,
+    /// Ground albedo (linear RGB) of the planet under the atmosphere: lights the sky's multiple scattering and the clouds' ground bounce
+    /// (their undersides take the ground's colour, e.g. warm over desert). Default 0.3 grey, Bevy's `Atmosphere::earth`; set it to the host's terrain.
+    pub ground_albedo: [f32; 3],
     /// Replace Bevy's `render_sky.wesl` with a copy that shades per MSAA sample (Bevy 0.20.0 reads depth sample 0 for all samples,
     /// leaving a pale hairline at geometry edges). Off = Bevy's own.
     pub msaa_fix: bool,
@@ -196,7 +199,7 @@ pub struct Sky {
 }
 impl Default for Sky {
     fn default() -> Self {
-        Sky { mie_scattering: 8.0e-6, mie_absorption: 2.0e-6, mie_asymmetry: 0.8, mie_scale_height_km: 1.6, msaa_fix: true, sun_occlusion: true, occlusion_keep: 0.2, occlusion_steps: 8, cloud_shafts: true, cloud_shafts_ignore_clouds: false, cloud_shafts_unbounded: false, cloud_shafts_mask_behind: false, scene_shadow: true }
+        Sky { mie_scattering: 8.0e-6, mie_absorption: 2.0e-6, mie_asymmetry: 0.8, mie_scale_height_km: 1.6, ground_albedo: [0.3, 0.3, 0.3], msaa_fix: true, sun_occlusion: true, occlusion_keep: 0.2, occlusion_steps: 8, cloud_shafts: true, cloud_shafts_ignore_clouds: false, cloud_shafts_unbounded: false, cloud_shafts_mask_behind: false, scene_shadow: true }
     }
 }
 
@@ -226,6 +229,19 @@ pub struct MapCfg {
     /// Built-in map shape: the coverage swell is sin(2 pi cycles.x u + phase.x) sin(2 pi cycles.y v + phase.y) over the map (u, v in
     /// 0..1); whole cycles make the map tile (needed by `wrap`). The rain blob: centre (u, v) and radius (fraction of the map).
     pub default_cycles: [f32; 2], pub default_phase: [f32; 2], pub default_blob: [f32; 3],
+    /// Share of a tileable fBm field in the built-in map's coverage swell: swell = mix(sine product, field, default_noise). The field is
+    /// rank-equalised to uniform -1..1, so `default_coverage_swing` is its true half-range. 0 = the sine product alone (the look before).
+    /// Untuned.
+    pub default_noise: f32,
+    /// Lattice cells of the fBm field's first octave across the built-in map (whole cells, so the field tiles). The look before has no
+    /// field, so this does nothing at the default. Untuned.
+    pub default_noise_cells: u32,
+    /// Octaves of the fBm field for the built-in map. The look before has no field, so this does nothing at the default. Untuned.
+    pub default_noise_octaves: u32,
+    /// Domain warp of the built-in map's fBm field, in first-octave cells: 0 = no warp (the look before). Untuned.
+    pub default_noise_warp: f32,
+    /// Seed of the built-in map's fBm field. The look before has no field, so this does nothing at the default. Untuned.
+    pub default_noise_seed: u32,
     /// Advection: the map moves downwind at `advect` x the mean wind (gusts never move it), on the game clock (frozen when the
     /// clock is). 0 = the map stays put: the weather is fixed to the ground and only the cloud noise drifts through it (the old
     /// behaviour); 1 = the weather rides the wind. Untuned.
@@ -266,7 +282,8 @@ impl Default for MapCfg {
     fn default() -> Self {
         MapCfg { world_offset_m: [0.0, 0.0], default_px: 64, default_extent_m: 200_000.0, default_coverage: 0.45, default_coverage_swing: 0.2,
                  default_precip: 0.0, default_type: 0.6, default_dust: 0.1, default_cycles: [1.0, 1.0], default_phase: [0.4, 1.1],
-                 default_blob: [0.7, 0.3, 0.25], advect: 1.0, wrap: true, start_shift_m: [0.0, 0.0], static_gpu: false,
+                 default_blob: [0.7, 0.3, 0.25], default_noise: 0.0, default_noise_cells: 8, default_noise_octaves: 4,
+                 default_noise_warp: 0.0, default_noise_seed: 1, advect: 1.0, wrap: true, start_shift_m: [0.0, 0.0], static_gpu: false,
                  cover_cycle: CoverCycle::default() }
     }
 }
@@ -478,13 +495,20 @@ pub struct CloudLook {
     /// Added to the noise level of detail (log2 of the sample's footprint over the voxel size) when `clouds.noise.mips` is on: above 0
     /// blurs the far detail more, below 0 less. Without mips the textures have one level and this does nothing. Untuned; the default keeps the look before.
     pub lod_bias: f32,
+    /// The first N of the light march's 6 segments run the detail erosion, so cloud bumps shade each other: relief inside the outline.
+    /// 0 = off (the look before), at most 6. Untuned.
+    pub light_detail_samples: u32,
+    /// With `base_erode` above 0, the base shape is eroded by the Worley octaves of a separate base-tile tap at this tile size (m), so the
+    /// billows' size is set apart from the clouds' size; the erosion fades out toward the cloud base (flat bases). 0 = the base taps' own
+    /// channels (the look before). Untuned.
+    pub billow_tile_m: f32,
 }
 impl Default for CloudLook {
     fn default() -> Self {
         CloudLook { cov_boost: 1.5, tower_vsq: 0.3, tower_billow: 0.5, background_blend: 0.05, vary_tile_mul: 2.3,
                     horizon_step_boost: 3.0, horizon_step_y: 0.5, cheap_empty_steps: 6, ambient_occlusion: 0.0,
                     ms_octaves: 3, ms_a: 0.5, ms_b: 0.5, ms_c: 0.5, ms_fill: 0.0, ms_k: 0.11, edge_gain: 1.0, density_top: 1.0,
-                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0, ambient_density_cap: 0.0, air_scale: 1.0, air_scale_far_m: 0.0, lod_bias: 0.0 }
+                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0, ambient_density_cap: 0.0, air_scale: 1.0, air_scale_far_m: 0.0, lod_bias: 0.0, light_detail_samples: 0, billow_tile_m: 0.0 }
     }
 }
 
@@ -1189,6 +1213,20 @@ mod tests {
             c.set_path(path, default).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(c, Config::default(), "{path} = {default}");
         }
+    }
+    #[test]
+    fn map_noise_and_look_fields_round_trip_and_set_path_changes_only_their_fields() {
+        let c = Config::default();
+        assert_eq!(Config::from_json(&c.to_json()).unwrap(), c);
+        let mut s = Config::default();
+        s.set_path("map.default_noise", "1.0").unwrap();
+        s.set_path("clouds.look.light_detail_samples", "2").unwrap();
+        s.set_path("clouds.look.billow_tile_m", "2500").unwrap();
+        assert_eq!((s.map.default_noise, s.clouds.look.light_detail_samples, s.clouds.look.billow_tile_m), (1.0, 2, 2500.0));
+        s.map.default_noise = c.map.default_noise;
+        s.clouds.look.light_detail_samples = c.clouds.look.light_detail_samples;
+        s.clouds.look.billow_tile_m = c.clouds.look.billow_tile_m;
+        assert_eq!(s, c);
     }
     #[test]
     fn multiple_scattering_look_round_trips_and_set_path_changes_only_its_field() {
