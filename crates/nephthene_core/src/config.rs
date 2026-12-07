@@ -238,12 +238,36 @@ pub struct MapCfg {
     pub start_shift_m: [f32; 2],
     /// Test red arm: the clouds keep the unshifted map while the weather here moves with it (clouds and rain disagree).
     pub static_gpu: bool,
+    /// Cloud cover through the day and the year, over the map (off by default).
+    pub cover_cycle: CoverCycle,
+}
+
+/// Cloud cover through the day and the year (`nephthene_core::cycle`, docs/weather_map.md). The coverage read from the map, with the
+/// terrain's share, is multiplied by `table`(time of year, hour) / `reference` and clamped to 1. `clouds.coverage_override` and storm
+/// cells are not scaled.
+/// `table` has one row per equal part of the year, the first part starting on day 1 (12 rows are months), and each row has one value
+/// per entry of `hours`. Values are linear between the middles of the parts and between the hours, round the year and round midnight.
+/// `reference` is the map coverage of the place the table describes: the table then holds that place's mean cover as measured
+/// (a station's sky cover by month and hour), that place gets it, and every other place keeps its ratio to it. With `reference` 1
+/// the table is the multiplier itself. Off, or with an empty table, the map is left as it is. No default table: untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct CoverCycle {
+    pub enabled: bool,
+    /// Hours of the day the columns of `table` stand at: ascending, within 0..24.
+    pub hours: Vec<f32>,
+    pub table: Vec<Vec<f32>>,
+    pub reference: f32,
+}
+impl Default for CoverCycle {
+    fn default() -> Self { CoverCycle { enabled: false, hours: Vec::new(), table: Vec::new(), reference: 1.0 } }
 }
 impl Default for MapCfg {
     fn default() -> Self {
         MapCfg { world_offset_m: [0.0, 0.0], default_px: 64, default_extent_m: 200_000.0, default_coverage: 0.45, default_coverage_swing: 0.2,
                  default_precip: 0.0, default_type: 0.6, default_dust: 0.1, default_cycles: [1.0, 1.0], default_phase: [0.4, 1.1],
-                 default_blob: [0.7, 0.3, 0.25], advect: 1.0, wrap: true, start_shift_m: [0.0, 0.0], static_gpu: false }
+                 default_blob: [0.7, 0.3, 0.25], advect: 1.0, wrap: true, start_shift_m: [0.0, 0.0], static_gpu: false,
+                 cover_cycle: CoverCycle::default() }
     }
 }
 
@@ -257,6 +281,17 @@ pub struct Clouds {
     pub extinction: f32, pub ambient_scale: f32,
     /// Eye-march steps (up to `horizon_step_boost` x near the horizon).
     pub steps: u32,
+    /// The light march's far segment (`light_far_m`) is one tap at a random place in its middle half. Near a cloud edge that tap hits or
+    /// misses the cloud, so the light is bimodal from pixel to pixel and a dozen averaged visits leave a speckled patch (a dark blotch at a
+    /// gap beside the sun, strong density ramps). This many taps, stratified over the segment, average the hits within one visit.
+    /// 1 = the one tap as before. Untuned; the default keeps the look before.
+    pub light_far_taps: u32,
+    /// The composite treats a resolved cloud opacity at or above this as 1. The sun disc's HDR light is some 1e5 times the sky's, so
+    /// even 1e-3 of it showing through opaque cloud saturates white pixels. The resolved opacity over opaque cloud sits below 1 (measured:
+    /// 0.999 still shows the disc, 0.99 hides it; an f16 running mean stalls within 2^-12 / temporal_alpha of 1), and the march itself
+    /// stops at a transmittance of 0.01 (opacity 0.99).
+    /// 1 = only an opacity of exactly 1 hides the disc, as before. Untuned; the default keeps the look before.
+    pub opaque_alpha: f32,
     pub light_first_m: f32, pub light_far_m: f32, pub max_distance_m: f32, pub wind_scale: f32,
     pub light_gain: f32, pub shoulder: f32, pub shoulder_limit: f32,
     /// March-buffer scale (1.0 = full resolution).
@@ -269,6 +304,15 @@ pub struct Clouds {
     pub shadow_step_m: f32, pub shadow_samples_max: u32,
     /// Cookie present pass: blend the two latest finished cookies across each redraw cycle (false = the cookie steps once per cycle, the test red arm), and the tent filter radius in cookie texels (0 = off; 1.0 untuned).
     pub shadow_blend: bool, pub shadow_soft_px: f32,
+    /// Far cloud-shadow cookie (docs/plans/far_shadows.md): half-width (m) of a second, coarse cookie that covers the far terrain the near one
+    /// (`shadow_half_m`) does not reach; 0 = off, as before. Its resolution (px, a startup leaf), the frames of its redraw cycle (one band per
+    /// frame), the share of a surface's colour that is direct sun (the fog pass takes that share away where the far cookie shadows it), and the
+    /// outer share of the near cookie's half-width over which the far cookie fades in. Untuned; the defaults keep the look before (off).
+    pub shadow_far_m: f32, pub shadow_far_res: u32, pub shadow_far_every: u32, pub shadow_far_direct: f32, pub shadow_far_blend: f32,
+    /// Where the far cookie shades a surface: false = the fog's half-resolution march subtracts a share of the scene colour (before); true = the
+    /// full-resolution composite takes that share off each pixel's own colour from the pixel's own depth, so a shadow edge or a ridge does not step
+    /// with the half-resolution texels or go black. Untuned; off = before.
+    pub shadow_far_full_res: bool,
     /// Resolve update division (1, 2 or 4): the march covers 1 pixel in div x div per frame (HZD). 1 = every pixel every frame (reference, ~16x the march cost of 4).
     pub update_div: u32,
     /// Storm towers: curve of (cloud type 0..1, tower depth m), piecewise-linear; at most 4 stops; empty = the flat layer.
@@ -281,7 +325,7 @@ pub struct Clouds {
     pub enabled: bool,
     /// Replace the map's coverage everywhere (0..1); None = the map.
     pub coverage_override: Option<f32>,
-    /// Probe output instead of the look: 0 off, 1 exposed max channel, 2 direct light, 3 sky ambient, 4 cloud alpha, 5 cloud depth.
+    /// Probe output instead of the look: 0 off, 1 exposed max channel, 2 direct light, 3 sky ambient, 4 cloud alpha, 5 cloud depth, 6 altitude where the transmittance first falls to 0.5 (0 the layer's base, 1 its top; 0 where it never does).
     pub debug_view: u32,
     /// Print GPU pass timings every 60 frames (needs TIMESTAMP_QUERY): PASSMS and FOGMS. Their readback blocks the CPU each frame, and on
     /// Metal a span runs from the frame's start to the pass's end (see src/timing.rs); measure cost with frame_timing.
@@ -311,6 +355,20 @@ pub struct Clouds {
     /// tap already under the coverage threshold), and a lit sample reuses its own un-eroded density instead of looking it up again.
     /// Same pixels, fewer texture taps. Test switch (red arm of the cost gate): false takes every tap, as before.
     pub skip_empty: bool,
+    /// The light march (sun and moon toward a lit sample) erodes the base density by the detail's mean, as the shadow pass does, instead
+    /// of reading it un-eroded. Off by default (untuned; the look is unchanged): an eroded edge then sits on a body the light march sees
+    /// as dense, so the sun is used up before it reaches the edge and there is no bright rim toward the sun. On: no extra texture taps.
+    pub light_mean_erode: bool,
+    /// Coverage is the vertical cloud fraction: a column holds cloud only where the base shape at one reference level (the middle of
+    /// the type's full-density band) passes the coverage threshold, and nowhere denser than there. Off by default (the look is
+    /// unchanged; on, clouds are pillar-sided while the camera turns, docs/bugs.md); false (red arm of the coverage gate) thresholds every voxel of the 3D base shape on its own, so a column through the layer crosses several unrelated noise cells
+    /// and far more of them hold cloud than the coverage asks for.
+    pub column_cover: bool,
+    /// With `column_cover` on: how far the column's cap falls away from the reference level, in units of the base shape, per layer
+    /// depth of distance (0 = the cap is the same at every height, today's rule, whose footprint has vertical walls). Above 0 the
+    /// footprint shrinks linearly up and down from the reference level, so the walls lean into domes and bowls; the reference level
+    /// itself is untouched, so the vertical cloud fraction stays the coverage. Off by default (untuned).
+    pub column_taper: f32,
     /// Look constants that were shader literals.
     pub look: CloudLook,
     /// Fewer march steps and less detail toward the screen edges (off by default).
@@ -319,6 +377,12 @@ pub struct Clouds {
     pub far_lod: FarLod,
     /// How the cloud field is organised: mixed cloud types, cloud streets along the wind (off by default).
     pub formation: Formation,
+    /// Flat poster clouds: a hard silhouette and flat tones from the sun's share of the light (off by default).
+    pub poster: Poster,
+    /// A thin high cloud layer above the cumulus, for parallax and depth (off by default).
+    pub high: HighLayer,
+    /// The layer's base and depth through the day and the year, instead of `bottom_m` and `top_m` (off by default).
+    pub layer_cycle: LayerCycle,
     /// Procedural noise textures.
     pub noise: CloudNoise,
 }
@@ -327,11 +391,11 @@ impl Default for Clouds {
         Clouds {
             bottom_m: 1500.0, top_m: 6000.0, base_tile_m: 11000.0, detail_tile_m: 400.0, detail_strength: 0.6,
             base_tile2_m: 4300.0, coverage_var: 0.5, curl_m: 120.0, extinction: 0.04, ambient_scale: 1.0, steps: 72,
-            light_first_m: 25.0, light_far_m: 1500.0, max_distance_m: 90000.0, wind_scale: 1.0, light_gain: 2.0, shoulder: 1.0, shoulder_limit: 1.7,
+            light_far_taps: 1, opaque_alpha: 1.0, light_first_m: 25.0, light_far_m: 1500.0, max_distance_m: 90000.0, wind_scale: 1.0, light_gain: 2.0, shoulder: 1.0, shoulder_limit: 1.7,
             render_scale: 0.5, temporal_alpha: 0.1, shadow_res: 512, shadow_half_m: 10000.0, shadow_samples: 10, shadow_every: 4, shadow_strength: 1.0,
-            shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
-            enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, skip_empty: true,
-            look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), formation: Formation::default(), noise: CloudNoise::default(),
+            shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, shadow_far_m: 0.0, shadow_far_res: 512, shadow_far_every: 8, shadow_far_direct: 0.8, shadow_far_blend: 0.2, shadow_far_full_res: false, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
+            enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, skip_empty: true, light_mean_erode: false, column_cover: false, column_taper: 0.0,
+            look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), formation: Formation::default(), poster: Poster::default(), high: HighLayer::default(), layer_cycle: LayerCycle::default(), noise: CloudNoise::default(),
         }
     }
 }
@@ -357,11 +421,70 @@ pub struct CloudLook {
     /// the sample (Hillaire 2016, the ambient term, with a plain exponential). Cores and thick bases go dark, thin edges stay bright, so
     /// a cloud reads as a solid body. The factor stands for multiple scattering: 1 = single-scattering dark. 0 = off (the look before).
     pub ambient_occlusion: f32,
+    /// Scattering octaves of the sun's light in the cloud march (Wrenninge 2013, Hillaire 2016). Untuned; the default keeps the look before.
+    pub ms_octaves: u32,
+    /// Per octave, the energy kept (multiplied in once per octave). Untuned; the default keeps the look before.
+    pub ms_a: f32,
+    /// Per octave, the optical depth kept (multiplied in once per octave). Untuned; the default keeps the look before.
+    pub ms_b: f32,
+    /// Per octave, the phase anisotropy kept (multiplied in once per octave). Untuned; the default keeps the look before.
+    pub ms_c: f32,
+    /// Diffuse fill added to the scattered sunlight: ms_fill x (1 / 4 pi) / (1 + ms_k x the light march's optical depth). That is the
+    /// transmittance of a slab that scatters without absorbing (two-stream, Meador & Weaver 1980), the light the octaves lose deep in the
+    /// cloud. 0 = off, 1 = physical. Untuned; the default keeps the look before.
+    pub ms_fill: f32,
+    /// The slab's 0.75 x (1 - g), for cloud droplets g = 0.85. Untuned; the default keeps the look before.
+    pub ms_k: f32,
+    /// Cloud density after the coverage threshold is multiplied by this and clamped to 1: a steeper ramp from the edge inward, crisper
+    /// outlines. 1 = off. Untuned; the default keeps the look before.
+    pub edge_gain: f32,
+    /// Density at the top of the cloud type's profile relative to the base (linear in height between); cumulus is densest at the top.
+    /// 1 = off. Untuned; the default keeps the look before.
+    pub density_top: f32,
+    /// Height fraction over which density rises from the layer base, for stratiform cloud (type 0 or 1) and cumuliform cloud (type 0.5).
+    /// Untuned; the default keeps the look before.
+    pub base_rise: [f32; 2],
+    /// The fade toward the type's profile top starts at this fraction of it, stratiform and cumuliform. Untuned; the default keeps the look before.
+    pub top_fade: [f32; 2],
+    /// The base shape is eroded by its own Worley octaves (the base tile's G, B, A channels), carving billows into the cloud body (Schneider
+    /// 2015). 0 = off; keep under 1. Untuned; the default keeps the look before.
+    pub base_erode: f32,
+    /// Dual Henyey-Greenstein phase function, forward lobe. The rain-shaft pass uses it too. Untuned; the default keeps the look before.
+    pub phase_g_fwd: f32,
+    /// Dual Henyey-Greenstein phase function, back lobe. The rain-shaft pass uses it too. Untuned; the default keeps the look before.
+    pub phase_g_back: f32,
+    /// Dual Henyey-Greenstein phase function, share of the back lobe. The rain-shaft pass uses it too. Untuned; the default keeps the look before.
+    pub phase_back_mix: f32,
+    /// The sky's ambient light under thick cloud is divided by 1 + ambient_cover x the optical depth from the sample up to the top of its
+    /// column's profile (extinction x un-eroded density x metres); the ground bounce is divided by the same factor over the whole column
+    /// (the ground lies in the cloud's shadow), and the sky/ground weight runs over the cloud's own profile. Diffuse transmission through a non-absorbing slab
+    /// is 1 / (1 + 0.75 (1 - g) od) in the two-stream approximation (Meador & Weaver 1980; Bohren 1987), so this stands for 0.75 (1 - g)
+    /// (0.11 for g = 0.85). Bases go dark and grey. 0 = off. Untuned; the default keeps the look before.
+    pub ambient_cover: f32,
+    /// Ambient occlusion (`ambient_occlusion`) takes the sample's density as the density of the cloud above and below it. The eroded
+    /// density jumps between 0 and 1 inside one eye-march step (detail finer than the step), and the occlusion is exponential in it, so
+    /// the jitter average of a coarse march keeps a bias that follows the detail: ripple bands in the bases. With this above 0 the
+    /// occlusion reads the density before the detail erosion, capped at this value (the occlusion of a dense body saturates anyway, and
+    /// the cap bounds how fast it can change between samples). 0 = off, the eroded density as before. Untuned; the default keeps the look before.
+    pub ambient_density_cap: f32,
+    /// Scale on the aerial in-scatter the march adds in front of a cloud sample (not on the air's transmittance). A look knob for hosts
+    /// whose cloud bases should read neutral grey rather than navy: the 1.5-2 km of air before a base lends it about a third of its
+    /// light, blue. Physically that air is there. 1 = the in-scatter as before. Untuned; the default keeps the look before.
+    pub air_scale: f32,
+    /// Distance (m) at which the in-scatter scale `air_scale` is back to 1: it rises smoothly from `air_scale` at 0.25 of this to 1 at this, by the
+    /// cloud's distance, so far clouds keep the haze that makes them soft and pale while near bases stay neutral. 0 = `air_scale` at every
+    /// distance, as before. Untuned; the default keeps the look before.
+    pub air_scale_far_m: f32,
+    /// Added to the noise level of detail (log2 of the sample's footprint over the voxel size) when `clouds.noise.mips` is on: above 0
+    /// blurs the far detail more, below 0 less. Without mips the textures have one level and this does nothing. Untuned; the default keeps the look before.
+    pub lod_bias: f32,
 }
 impl Default for CloudLook {
     fn default() -> Self {
         CloudLook { cov_boost: 1.5, tower_vsq: 0.3, tower_billow: 0.5, background_blend: 0.05, vary_tile_mul: 2.3,
-                    horizon_step_boost: 3.0, horizon_step_y: 0.5, cheap_empty_steps: 6, ambient_occlusion: 0.0 }
+                    horizon_step_boost: 3.0, horizon_step_y: 0.5, cheap_empty_steps: 6, ambient_occlusion: 0.0,
+                    ms_octaves: 3, ms_a: 0.5, ms_b: 0.5, ms_c: 0.5, ms_fill: 0.0, ms_k: 0.11, edge_gain: 1.0, density_top: 1.0,
+                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0, ambient_density_cap: 0.0, air_scale: 1.0, air_scale_far_m: 0.0, lod_bias: 0.0 }
     }
 }
 
@@ -428,6 +551,94 @@ impl Default for Formation {
     fn default() -> Self { Formation { type_var: 0.0, streets: 0.0, street_m: 6000.0, street_stretch: 1.0, street_wobble: 0.5 } }
 }
 
+/// Flat poster clouds, for a host's painted look. The march then writes, in place of the cloud's light, the sun and moon's share of it
+/// (direct over direct plus sky ambient, by luminance), premultiplied by the opacity like the light, so the temporal resolve averages
+/// it with the opacity and both stay as steady as the shipped clouds. The composite thresholds the resolved opacity at full resolution
+/// (`edge`) with an edge ramp `aa_px` screen pixels wide, so the silhouette is hard yet smooth: thresholding the noisy single-frame
+/// march would crawl and boil. Colour: `vec3(lit share)`, from `poster_color` in clouds_composite.wesl, which a host replaces in the
+/// shader text to paint its own tones. Read every frame. Off by default (the look is unchanged); every value untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Poster {
+    pub enabled: bool,
+    /// Resolved opacity at the silhouette (0..1).
+    pub edge: f32,
+    /// Width of the silhouette's ramp in screen pixels (> 0).
+    pub aa_px: f32,
+    /// The lit share is averaged over four bilinear taps this many resolved-buffer texels out (0 = the one texel): each texel keeps
+    /// light-march noise, which a host's tone boundary would show as grain.
+    pub lit_blur: f32,
+}
+impl Default for Poster {
+    fn default() -> Self { Poster { enabled: false, edge: 0.5, aa_px: 1.0, lit_blur: 1.0 } }
+}
+
+/// A thin high cloud layer (cirrus streaks or altocumulus cells) on a spherical shell above the cumulus, for parallax and depth
+/// (Hogfeldt 2016; Bauer 2019). One 2D tileable field built at startup (`high_layer::field`), lit like the cumulus (the same phase, the sun's
+/// colour through the transmittance LUT, plus the sky ambient) and drawn in the composite pass behind the cumulus: its light times the cumulus's
+/// remaining transmittance (its own `gain` on the sun's light, not the cumulus's `light_gain`). It casts no shadow, on the ground or on the cumulus. Read every frame. Off by default (the pixels are unchanged);
+/// every value untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct HighLayer {
+    pub enabled: bool,
+    /// Shell altitude above the ground (m); above `clouds.top_m` and the camera.
+    pub alt_m: f32,
+    /// Tile edge in world metres: the pattern repeats at this period. The new field's feature sizes (strands 2-10 km, cells 300-1000 m) are set for
+    /// `high_layer::TILE_M` (60000, the default) and scale with this value.
+    pub tile_m: f32,
+    /// Fraction of the sky the field covers (0..1).
+    pub coverage: f32,
+    /// Optical depth looking straight up through the densest part of the field; the slant path scales it by 1 / cos(zenith).
+    pub optical_depth: f32,
+    /// Multiplies the cumulus's drift (clouds.wind_scale x the wind), so the layer moves at another speed.
+    pub wind_scale: f32,
+    /// 0 = cirrus (strands in patches, their direction turning slowly), 1 = altocumulus (rows or a mackerel pattern of small cells with gaps); between mixes the fields.
+    pub mode: f32,
+    /// `legacy_field` only: cirrus streak length over width along the wind (1 = no stretch); fades out toward mode 1.
+    pub stretch: f32,
+    /// Multiplies the sun's and moon's light on the sheet (the cumulus's `clouds.light_gain` is not used: that one is set for thick cloud and
+    /// would blow a thin sheet out to white).
+    pub gain: f32,
+    /// `legacy_field` only: scales the cirrus field's feature size across the wind (below 1 = thinner, finer streaks, above 1 = broader); fades out toward mode 1.
+    pub streak_width: f32,
+    /// Width of the density ramp at the field's threshold, as a share of the field's cloud part (0.1 = a crisp edge, 1 = the whole cloud part is ramp: wispy ends, soft cell edges).
+    pub edge_soft: f32,
+    /// Shell altitude (m) of the altocumulus (mode 1); the shell between is `alt_m` + mode x (`alt_cells_m` - `alt_m`). Ignored with `legacy_field`.
+    pub alt_cells_m: f32,
+    /// Darkening of the side of each altocumulus cell that faces away from the sun (0 = none, 1 = black), scaled by `mode`; the lit side keeps the sheet's light, so the clipping is unchanged.
+    pub shade: f32,
+    /// Distance (m) along the sun's horizontal direction at which the cell field is read a second time for the shade.
+    pub shade_m: f32,
+    /// Startup only: build the first version's field (a stretched fractal for mode 0, soft domes for mode 1; `stretch` and `streak_width` act on it, `alt_cells_m` does not)
+    /// in place of the strand and cell generator. The test red arm of the cirrus look; set `tile_m` 30000 with it for the first version's scale.
+    pub legacy_field: bool,
+    /// Where in the tile the world origin falls (m, x then z, added to the drift): another offset is another sample of the same field.
+    pub offset_m: [f32; 2],
+}
+impl Default for HighLayer {
+    fn default() -> Self { HighLayer { enabled: false, alt_m: 9000.0, tile_m: 60000.0, coverage: 0.3, optical_depth: 0.3, wind_scale: 1.0, mode: 0.0, stretch: 8.0, gain: 1.0, streak_width: 0.5, edge_soft: 0.9, alt_cells_m: 5000.0, shade: 0.8, shade_m: 150.0, legacy_field: false, offset_m: [0.0, 0.0] } }
+}
+
+/// The cloud layer's base and depth through the day and the year (`nephthene_core::cycle::layer`, docs/weather_map.md): the layer
+/// runs from `bottom_m`(time) to `bottom_m`(time) + `depth_m`(time) instead of `clouds.bottom_m`..`clouds.top_m`. Both tables are read
+/// like `map.cover_cycle`'s: one row per equal part of the year (12 rows are months), one value per entry of `hours`, linear between
+/// them, round the year and round midnight; they have the same shape. Cloud bases follow the hour and the season (a dry afternoon
+/// lifts them, a winter morning lowers them) and so does the depth of the clouds, so a host with measured bases (ceilometer reports)
+/// and depths (soundings) puts them here. Off, or with empty tables, the layer is `clouds.bottom_m`..`clouds.top_m`. Storm cells keep
+/// their own heights. No default tables: untuned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct LayerCycle {
+    pub enabled: bool,
+    /// Hours of the day the columns stand at: ascending, within 0..24.
+    pub hours: Vec<f32>,
+    /// Cloud base above the ground (m, 0 or above).
+    pub bottom_m: Vec<Vec<f32>>,
+    /// Layer depth from the base to the top (m, above 0).
+    pub depth_m: Vec<Vec<f32>>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct CloudNoise {
@@ -437,9 +648,13 @@ pub struct CloudNoise {
     pub detail_res: u32, pub detail_freqs: [u32; 3],
     /// Perlin share added to the Worley fbm in the base shape.
     pub worley_mix: f32,
+    /// Box-filtered mip levels on the base and detail tiles, read at the level the sample's footprint (the larger of the pixel's width and
+    /// the step length at that distance) covers, so fine detail averages out with distance instead of aliasing into a 1-3 px stipple.
+    /// false = one level, every tap at level 0 (the look before). Read at startup.
+    pub mips: bool,
 }
 impl Default for CloudNoise {
-    fn default() -> Self { CloudNoise { base_res: 128, base_freqs: [4, 8, 16], base_perlin_cells: 4, base_perlin_octaves: 4, detail_res: 32, detail_freqs: [2, 4, 8], worley_mix: 0.6 } }
+    fn default() -> Self { CloudNoise { base_res: 128, base_freqs: [4, 8, 16], base_perlin_cells: 4, base_perlin_octaves: 4, detail_res: 32, detail_freqs: [2, 4, 8], worley_mix: 0.6, mips: false } }
 }
 
 /// Temporal resolve of the cloud buffer (clouds_resolve.wesl) and the switches that make its test red arms.
@@ -911,6 +1126,13 @@ mod tests {
         assert!(c.clouds.edge_lod.enabled && c.clouds.edge_lod.r1 == e.r1);
     }
     #[test]
+    fn poster_is_off_by_default_and_partial_json_keeps_the_rest() {
+        let p = Poster::default();
+        assert!(!p.enabled && !Clouds::default().poster.enabled);
+        let c = Config::from_json(r#"{"clouds": {"poster": {"enabled": true}}}"#).unwrap();
+        assert!(c.clouds.poster.enabled && c.clouds.poster.edge == p.edge && c.clouds.poster.aa_px == p.aa_px);
+    }
+    #[test]
     fn far_lod_is_off_by_default_and_partial_json_keeps_the_rest() {
         let f = FarLod::default();
         assert!(!f.enabled && f.samples >= 1 && f.start_m > 0.0, "{f:?}");
@@ -963,5 +1185,15 @@ mod tests {
             c.set_path(path, default).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(c, Config::default(), "{path} = {default}");
         }
+    }
+    #[test]
+    fn multiple_scattering_look_round_trips_and_set_path_changes_only_its_field() {
+        let c = Config::default();
+        assert_eq!(Config::from_json(&c.to_json()).unwrap(), c);
+        let mut s = Config::default();
+        s.set_path("clouds.look.ms_fill", "1.0").unwrap();
+        assert_eq!(s.clouds.look.ms_fill, 1.0);
+        s.clouds.look.ms_fill = c.clouds.look.ms_fill;
+        assert_eq!(s, c);
     }
 }

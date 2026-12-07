@@ -69,6 +69,14 @@ pub struct FogGpu {
     /// sky.cloud_shafts_mask_behind (1 = clouds behind a surface mask its correction, red arm); sky.scene_shadow (1 = the sun's shadow
     /// cascades shadow the air).
     pub occ_mask_behind: f32, pub occ_scene: f32,
+    /// Far cloud-shadow cookie (clouds.shadow_far_m): its light-plane frame, on (1) / off (0), the direct-sun share of a surface's colour it takes away
+    /// (clouds.shadow_far_direct) and the outer share of the near cookie's half-width over which it fades in (clouds.shadow_far_blend).
+    pub sh_far_origin: Vec3, pub sh_far_half: f32,
+    pub sh_far_right: Vec3, pub sh_far_on: f32,
+    pub sh_far_up: Vec3, pub sh_far_direct: f32,
+    pub sh_far_blend: f32,
+    /// clouds.shadow_far_full_res: 1 = the far shadow on a surface is applied by the composite per full-resolution pixel, 0 = the march subtracts it per texel.
+    pub sh_far_full: f32,
 }
 
 /// Uniform for fog.wesl's `resolve`; field order identical in the shader (`struct FogResolve`). Last frame's view, as the clouds' ResolveGpu.
@@ -85,7 +93,7 @@ pub struct FogResolveGpu {
 /// Main world -> render world, every frame: the uniform, the fog map (Rgba32Float), the ground heights (R32Float), the cloud cookie (R8).
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
-pub struct FogParams { pub gpu: FogGpu, pub map: Handle<Image>, pub ground: Handle<Image>, pub cookie: Handle<Image>, pub noise: Handle<Image>, pub render_scale: f32, pub temporal_alpha: f32, pub still_px: f32,
+pub struct FogParams { pub gpu: FogGpu, pub map: Handle<Image>, pub ground: Handle<Image>, pub cookie: Handle<Image>, pub cookie_far: Handle<Image>, pub noise: Handle<Image>, pub render_scale: f32, pub temporal_alpha: f32, pub still_px: f32,
     /// History reset on a camera cut (config resolve.cut_deg, resolve.cut_m).
     pub cut_deg: f32, pub cut_m: f32,
     /// clouds.pass_timing: GPU timestamps for the three passes (see FogTiming).
@@ -117,7 +125,7 @@ pub(crate) struct FogRender {
     scene_layout: BindGroupLayoutDescriptor, shader: Handle<Shader>, fullscreen: FullscreenShader,
     smp: Sampler, repeat: Sampler, nearest: Sampler, ubo: UniformBuffer<FogGpu>,
     /// March pipeline per MSAA, resolve pipeline per MSAA, composite pipeline per (MSAA, target format).
-    march: HashMap<bool, CachedRenderPipelineId>, resolve: HashMap<bool, CachedRenderPipelineId>, composite: HashMap<(bool, TextureFormat), CachedRenderPipelineId>,
+    march: HashMap<(bool, bool), CachedRenderPipelineId>, resolve: HashMap<bool, CachedRenderPipelineId>, composite: HashMap<(bool, TextureFormat, bool), CachedRenderPipelineId>,
 }
 
 /// The view's pipelines, its half-resolution march targets (premultiplied fog, surface distance) and the resolved history pair
@@ -145,9 +153,10 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
         uniform_buffer::<FogGpu>(false), texture_2d(TextureSampleType::default()), texture_2d(TextureSampleType::default()), texture_2d(TextureSampleType::default()),
         sampler(SamplerBindingType::Filtering), if ms { texture_depth_2d_multisampled() } else { texture_depth_2d() },
         texture_3d(TextureSampleType::default()), sampler(SamplerBindingType::Filtering),
-        texture_2d(TextureSampleType::default()),
+        texture_2d(TextureSampleType::default()), texture_2d(TextureSampleType::default()),
     )));
-    let comp = BindGroupLayoutDescriptor::new("fog_composite", &BindGroupLayoutEntries::sequential(S::FRAGMENT, (texture_2d(TextureSampleType::default()), texture_2d(unfiltered), sampler(SamplerBindingType::NonFiltering))));
+    // Binding 10 (the cloud march's front depth) is read only by the far shadow on a surface (clouds.shadow_far_full_res).
+    let comp = BindGroupLayoutDescriptor::new("fog_composite", &BindGroupLayoutEntries::with_indices(S::FRAGMENT, ((0, texture_2d(TextureSampleType::default())), (1, texture_2d(unfiltered)), (2, sampler(SamplerBindingType::NonFiltering)), (10, texture_2d(unfiltered)))));
     let resolve_layout = BindGroupLayoutDescriptor::new("fog_resolve", &BindGroupLayoutEntries::sequential(S::FRAGMENT, (
         texture_2d(TextureSampleType::default()), texture_2d(unfiltered), sampler(SamplerBindingType::NonFiltering), texture_2d(TextureSampleType::default()), uniform_buffer::<FogResolveGpu>(false),
     )));
@@ -180,12 +189,14 @@ fn prepare(
     for (e, view, msaa, target, over, hist) in &views {
         let (ms, format) = (*msaa != Msaa::Off, target.main_texture_format());
         let defs = if ms { vec!["MULTISAMPLED".into()] } else { vec![] };
-        let march = *render.march.entry(ms).or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
+        // The far cloud-shadow code is compiled in only while clouds.shadow_far_m is on, so the default shader is the one from before it existed.
+        let far = params.gpu.sh_far_on > 0.0;
+        let mut queue_march = |far: bool| *render.march.entry((ms, far)).or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("ground_fog_march".into()),
             layout: vec![render.atmo.clone(), render.data[ms as usize].clone(), render.scene_layout.clone()],
             vertex: render.fullscreen.to_vertex_state(),
             fragment: Some(FragmentState {
-                shader: render.shader.clone(), entry_point: Some("march_low".into()), shader_defs: defs.clone(),
+                shader: render.shader.clone(), entry_point: Some("march_low".into()), shader_defs: defs.iter().cloned().chain(far.then(|| "FAR_SHADOW".into())).collect(),
                 targets: vec![Some(TextureFormat::Rgba16Float.into()), Some(TextureFormat::R32Float.into())], ..default()
             }),
             ..default()
@@ -200,12 +211,12 @@ fn prepare(
             }),
             ..default()
         }));
-        let composite = *render.composite.entry((ms, format)).or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
+        let mut queue_composite = |far: bool| *render.composite.entry((ms, format, far)).or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("ground_fog_composite".into()),
             layout: vec![render.atmo.clone(), render.data[ms as usize].clone(), render.comp.clone()],
             vertex: render.fullscreen.to_vertex_state(),
             fragment: Some(FragmentState {
-                shader: render.shader.clone(), entry_point: Some("composite".into()), shader_defs: defs,
+                shader: render.shader.clone(), entry_point: Some("composite".into()), shader_defs: defs.iter().cloned().chain(far.then(|| "FAR_SHADOW".into())).collect(),
                 // Premultiplied over the scene; the target's alpha is kept.
                 targets: vec![Some(ColorTargetState { format, write_mask: ColorWrites::ALL, blend: Some(BlendState {
                     color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
@@ -215,6 +226,9 @@ fn prepare(
             }),
             ..default()
         }));
+        // Until the far variants of both passes have compiled, the plain ones draw (queued only then), so the fog does not skip frames.
+        let (march, composite) = crate::variant_or_plain(far.then(|| (queue_march(true), queue_composite(true))),
+            |(m, c)| cache.get_render_pipeline(m).is_some() && cache.get_render_pipeline(c).is_some(), || (queue_march(false), queue_composite(false)));
         let full = over.map_or(view.viewport.zw(), |o| o.0);
         let size = (full.as_vec2() * params.render_scale.clamp(0.1, 1.0)).ceil().as_uvec2().max(UVec2::ONE);
         let mut tex = |label, format| textures.get(&device, TextureDescriptor {
@@ -262,7 +276,7 @@ pub(crate) fn fog_pass(
     let (target, depth, msaa, fv, atmo, atmo_i, settings_i, transforms_i, view_i, clouds, shadows, lights_offset) = view.into_inner();
     let Some(lights_binding) = light_meta.view_gpu_lights.binding() else { return };
     let (Some(march), Some(resolve), Some(composite)) = (cache.get_render_pipeline(fv.march), cache.get_render_pipeline(fv.resolve), cache.get_render_pipeline(fv.composite)) else { return };
-    let (Some(map), Some(ground), Some(cookie), Some(noise)) = (images.get(&params.map), images.get(&params.ground), images.get(&params.cookie), images.get(&params.noise)) else { return };
+    let (Some(map), Some(ground), Some(cookie), Some(cookie_far), Some(noise)) = (images.get(&params.map), images.get(&params.ground), images.get(&params.cookie), images.get(&params.cookie_far), images.get(&params.noise)) else { return };
     let (Some(a), Some(s), Some(t), Some(v), Some(u)) = (atmo_uniforms.binding(), settings_uniforms.binding(), transforms.uniforms().binding(), view_uniforms.uniforms.binding(), render.ubo.binding()) else { return };
     let Some(ru) = fv.ubo.binding() else { return };
     let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else { return };
@@ -272,14 +286,14 @@ pub(crate) fn fog_pass(
     )));
     let data = device.create_bind_group("fog_data", &cache.get_bind_group_layout(&render.data[(*msaa != Msaa::Off) as usize]), &BindGroupEntries::sequential((
         u, &map.texture_view, &ground.texture_view, &cookie.texture_view, &render.smp, depth_view, &noise.texture_view, &render.repeat,
-        clouds.map_or(&fallback.texture_view, |c| &c.write.default_view),
+        clouds.map_or(&fallback.texture_view, |c| &c.write.default_view), &cookie_far.texture_view,
     )));
     let scene = device.create_bind_group("fog_scene", &cache.get_bind_group_layout(&render.scene_layout), &BindGroupEntries::with_indices((
         (5, target.main_texture_view()), (6, &fv.opaque.default_view), (7, lights_binding), (8, &shadows.directional_light_depth_texture_view),
         (9, &shadow_samplers.directional_light_comparison_sampler), (10, clouds.map_or(&fallback.texture_view, |c| &c.t.default_view)),
     )));
     let res = device.create_bind_group("fog_resolve", &cache.get_bind_group_layout(&render.resolve_layout), &BindGroupEntries::sequential((&fv.low.default_view, &fv.t.default_view, &render.nearest, &fv.read.default_view, ru)));
-    let comp = device.create_bind_group("fog_composite", &cache.get_bind_group_layout(&render.comp), &BindGroupEntries::sequential((&fv.write.default_view, &fv.t.default_view, &render.nearest)));
+    let comp = device.create_bind_group("fog_composite", &cache.get_bind_group_layout(&render.comp), &BindGroupEntries::with_indices(((0, &fv.write.default_view), (1, &fv.t.default_view), (2, &render.nearest), (10, clouds.map_or(&fallback.texture_view, |c| &c.t.default_view)))));
     let offsets = [atmo_i.index(), settings_i.index(), transforms_i.index(), view_i.offset];
     fn attach(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> { Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Load, store: StoreOp::Store } }) }
     // Pass i (0 march, 1 composite, 2 resolve) writes timestamps 2i (begin) and 2i + 1 (end).

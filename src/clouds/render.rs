@@ -97,6 +97,47 @@ pub struct CloudGpu {
     /// unit mean-wind direction xz), and clouds.look.ambient_occlusion. See clouds_common.wesl `Clouds`.
     pub type_var: f32, pub street: f32, pub street_m: f32, pub street_stretch: f32,
     pub street_wobble: f32, pub amb_occ: f32, pub street_dir: Vec2,
+    /// clouds.look.ms_a, ms_b, ms_c, ms_fill, ms_k, ms_octaves: multiple scattering in clouds_march.wesl `body_light`. See clouds_common.wesl `Clouds`.
+    pub ms_a: f32, pub ms_b: f32, pub ms_c: f32, pub ms_fill: f32, pub ms_k: f32, pub ms_octaves: u32,
+    /// clouds.look.edge_gain, density_top, base_rise, top_fade, base_erode: the density profile in clouds_common.wesl `density2_at`.
+    pub edge_gain: f32, pub density_top: f32, pub base_rise: Vec2, pub top_fade: Vec2, pub base_erode: f32,
+    /// clouds.look.phase_g_fwd, phase_g_back, phase_back_mix: the dual Henyey-Greenstein phase in clouds_common.wesl `phase`.
+    pub phase_fwd: f32, pub phase_back: f32, pub phase_mix: f32,
+    /// clouds.column_cover (1 = coverage is the vertical cloud fraction; 0 = every voxel thresholded on its own, test red arm). See clouds_common.wesl `density_at`.
+    pub column_cover: u32,
+    /// clouds.poster: on (1) / off (0), the resolved opacity at the silhouette, the silhouette's ramp in screen pixels. See clouds_composite.wesl.
+    pub poster: u32, pub poster_edge: f32, pub poster_aa_px: f32,
+    /// clouds.poster.lit_blur: radius (resolved-buffer texels) of the four taps the composite averages the lit share over.
+    pub poster_lit_blur: f32,
+    /// map.cover_cycle: what the map's coverage is multiplied by now (`Weather.cover_scale`; 1 = the map as it is). See clouds_common.wesl `density_at`.
+    pub cov_scale: f32,
+    /// clouds.light_mean_erode (1 = the light march erodes by the detail's mean; 0 = today). See clouds_march.wesl `body_light`.
+    pub light_mean_erode: u32,
+    /// clouds.look.ambient_cover: the sky ambient falls as 1 / (1 + ambient_cover x optical depth above the sample). See clouds_march.wesl.
+    pub ambient_cover: f32,
+    /// clouds.look.ambient_density_cap: the ambient occlusion reads the un-eroded density capped at this (0 = the eroded density). See clouds_march.wesl.
+    pub ambient_density_cap: f32,
+    /// clouds.light_far_taps: stratified taps in the light march's far segment (1 = one, as before). See clouds_march.wesl `body_light`.
+    pub light_far_taps: u32,
+    /// clouds.opaque_alpha: the composite takes a resolved opacity at or above this as 1 (1 = only exactly 1). See clouds_composite.wesl.
+    pub opaque_alpha: f32,
+    /// clouds.look.air_scale: scale on the aerial in-scatter added in front of a cloud sample (1 = as before). See clouds_march.wesl.
+    pub air_scale: f32,
+    /// clouds.noise.mips (1 = the noise taps read the mip level of the sample's footprint; 0 = level 0, as before). See clouds_common.wesl `tap_lod`.
+    pub noise_mips: u32,
+    /// clouds.look.lod_bias: added to that level.
+    pub lod_bias: f32,
+    /// clouds.high: on (1) / off (0), shell altitude m, tile m, coverage, optical depth overhead, wind multiplier, mode (0 cirrus .. 1 altocumulus), stretch. See clouds_composite.wesl `high_layer`.
+    pub high_on: u32, pub high_alt: f32, pub high_tile: f32, pub high_cover: f32,
+    pub high_od: f32, pub high_wind: f32, pub high_mode: f32, pub high_stretch: f32,
+    /// clouds.look.air_scale_far_m: distance (m) at which the in-scatter scale is back to 1 (0 = air_scale at every distance). See clouds_march.wesl.
+    pub air_scale_far_m: f32,
+    /// clouds.high: gain on the sun's and moon's light, streak width across the wind, density ramp width. See clouds_composite.wesl `high_layer`.
+    pub high_gain: f32, pub high_width: f32, pub high_soft: f32,
+    /// clouds.column_taper: the column cap's fall per layer depth away from the reference level (0 = same cap at every height). See clouds_common.wesl `density2_at`.
+    pub column_taper: f32,
+    /// clouds.high: darkening of a cell's side away from the sun, the distance (m) of the second read of the field for it, the field's offset (m). See clouds_composite.wesl `high_layer`.
+    pub high_shade: f32, pub high_shade_m: f32, pub high_offset: Vec2,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
@@ -146,6 +187,8 @@ pub struct CloudParams {
     pub base: Handle<Image>, pub detail: Handle<Image>, pub map: Handle<Image>,
     /// The orographic tile (Rgba8: R cover, G precip), a 1x1 empty image until one bakes (`gpu.oro_size` 0).
     pub oro: Handle<Image>,
+    /// The high layer's tile (Rg8: R cirrus field, G altocumulus field), bound at the composite's binding 5 (sampler, repeating, at 6).
+    pub high: Handle<Image>,
     /// The map sampler repeats (config `map.wrap`) instead of clamping at the edge.
     pub map_wrap: bool,
     pub render_scale: f32, pub temporal_alpha: f32, pub update_div: u32,
@@ -159,6 +202,9 @@ pub struct CloudParams {
     pub shadow_present: ShadowPresentGpu,
     /// Incremental redraw: this frame redraws band `.0` of `.1` horizontal bands of the cookie (config clouds.shadow_every bands, one per frame).
     pub shadow_band: (u32, u32),
+    /// Far cloud-shadow cookie (clouds.shadow_far_m; docs/plans/far_shadows.md): the cycle being drawn goes into `far_back` at `far_draw_gpu` (band
+    /// `far_band` of its bands, when `far_draw`); `far_done` is the last finished one, at `far_gpu`. No present pass: the fog reads `far_done` and its frame together.
+    pub far_back: Handle<Image>, pub far_done: Handle<Image>, pub far_draw_gpu: ShadowGpu, pub far_gpu: ShadowGpu, pub far_draw: bool, pub far_band: (u32, u32),
     /// Rain shafts (clouds_shaft.wesl): uniform and the R32Float ground heights it stops on.
     pub shaft: ShaftGpu, pub ground: Handle<Image>,
     /// Selected storm cells (storms.rs).
@@ -217,8 +263,8 @@ const PASSES: [&str; 7] = ["shadow", "march", "resolve", "shaft_march", "shaft_r
 #[derive(Resource)]
 struct CloudRender {
     atmo: BindGroupLayoutDescriptor, cloud: BindGroupLayoutDescriptor, composite: BindGroupLayoutDescriptor, resolve: BindGroupLayoutDescriptor,
-    march: CachedRenderPipelineId, resolve_shaft_pipeline: CachedRenderPipelineId, shadow_layout: BindGroupLayoutDescriptor, shadow_pipeline: CachedRenderPipelineId, shadow_ubo: UniformBuffer<ShadowGpu>,
-    shadow_present_layout: BindGroupLayoutDescriptor, shadow_present_pipeline: CachedRenderPipelineId, shadow_present_ubo: UniformBuffer<ShadowPresentGpu>,
+    march: CachedRenderPipelineId, march_shader: Handle<Shader>, resolve_shaft_pipeline: CachedRenderPipelineId, shadow_layout: BindGroupLayoutDescriptor, shadow_pipeline: CachedRenderPipelineId, shadow_ubo: UniformBuffer<ShadowGpu>,
+    shadow_present_layout: BindGroupLayoutDescriptor, shadow_present_pipeline: CachedRenderPipelineId, shadow_present_ubo: UniformBuffer<ShadowPresentGpu>, shadow_far_ubo: UniformBuffer<ShadowGpu>,
     storm_ubo: UniformBuffer<StormGpu>, flash_ubo: UniformBuffer<FlashGpu>, resolve_pipeline: CachedRenderPipelineId, composite_shader: Handle<Shader>, fullscreen: FullscreenShader,
     repeat: Sampler, clamp: Sampler, ubo: UniformBuffer<CloudGpu>, renderer: Entity,
     composite_pipelines: HashMap<(u32, TextureFormat), CachedRenderPipelineId>,
@@ -245,6 +291,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
     let composite = BindGroupLayoutDescriptor::new("cloud_composite", &BindGroupLayoutEntries::sequential(S::FRAGMENT, (
         texture_2d(TextureSampleType::default()), sampler(SamplerBindingType::Filtering), texture_2d(TextureSampleType::default()),
         texture_2d(TextureSampleType::Float { filterable: false }), uniform_buffer::<CloudGpu>(false),
+        texture_2d(TextureSampleType::default()), sampler(SamplerBindingType::Filtering),
     )));
     let resolve = BindGroupLayoutDescriptor::new("cloud_resolve", &BindGroupLayoutEntries::sequential(S::FRAGMENT, (
         uniform_buffer::<ResolveGpu>(false), texture_2d(TextureSampleType::default()),
@@ -320,7 +367,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
     });
     let sampler = |mode| device.create_sampler(&SamplerDescriptor {
         address_mode_u: mode, address_mode_v: mode, address_mode_w: mode,
-        mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..default()
+        mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, mipmap_filter: MipmapFilterMode::Linear, ..default()
     });
     if timing_on.0 && device.features().contains(WgpuFeatures::TIMESTAMP_QUERY) {
         let size = 14 * 8;
@@ -334,14 +381,14 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
     let renderer = commands.spawn(Name::new("CloudRenderer")).id();
     let shaft_renderer = commands.spawn(Name::new("CloudShaftRenderer")).id();
     commands.insert_resource(CloudRender {
-        atmo, cloud, composite, resolve, march, resolve_shaft_pipeline, shadow_layout, shadow_pipeline, shadow_ubo: UniformBuffer::default(), shadow_present_layout, shadow_present_pipeline, shadow_present_ubo: UniformBuffer::default(), storm_ubo: UniformBuffer::default(), flash_ubo: UniformBuffer::default(), resolve_pipeline, composite_shader: assets.load(COMPOSITE), fullscreen: fullscreen.clone(),
+        atmo, cloud, composite, resolve, march, march_shader: assets.load(MARCH), resolve_shaft_pipeline, shadow_layout, shadow_pipeline, shadow_ubo: UniformBuffer::default(), shadow_present_layout, shadow_present_pipeline, shadow_present_ubo: UniformBuffer::default(), shadow_far_ubo: UniformBuffer::default(), storm_ubo: UniformBuffer::default(), flash_ubo: UniformBuffer::default(), resolve_pipeline, composite_shader: assets.load(COMPOSITE), fullscreen: fullscreen.clone(),
         repeat: sampler(AddressMode::Repeat), clamp: sampler(AddressMode::ClampToEdge), ubo: UniformBuffer::default(), renderer,
         composite_pipelines: HashMap::new(),
         shaft_layout, shaft_comp, shaft_march, shaft_resolve, shaft_shader: assets.load(SHAFT_COMP), shaft_ubo: UniformBuffer::default(), shaft_renderer, shaft_pipelines: HashMap::new(),
     });
 }
 
-/// `cur`: premultiplied exposed cloud colour and opacity. `t`: cloud depth in metres (0 = no cloud), for the W2 resolve.
+/// `cur`: premultiplied exposed cloud colour and opacity. `t`: cloud depth in metres (0 = no cloud), for the resolve.
 /// `flash`: the march's flash light, low res, read only by the composite.
 /// `read`/`write`: the resolved history pair, swapped every frame; the composite shows `write`.
 #[derive(Component)]
@@ -355,7 +402,7 @@ struct CloudHistory { clip_from_view: Mat4, rot_inv: Mat4, cam: Vec3, size: UVec
 struct CloudResolveUbo(UniformBuffer<ResolveGpu>);
 
 #[derive(Component)]
-struct CloudBindGroups { atmo: BindGroup, cloud: BindGroup, composite: BindGroup, resolve: BindGroup, shadow: Option<BindGroup>, shadow_present: Option<BindGroup>, shaft: Option<BindGroup>, shaft_resolve: BindGroup, shaft_comp: BindGroup }
+struct CloudBindGroups { atmo: BindGroup, cloud: BindGroup, composite: BindGroup, resolve: BindGroup, shadow: Option<BindGroup>, shadow_far: Option<BindGroup>, shadow_present: Option<BindGroup>, shaft: Option<BindGroup>, shaft_resolve: BindGroup, shaft_comp: BindGroup }
 
 fn prepare_textures_and_uniform(
     mut commands: Commands, params: Option<Res<CloudParams>>, render: Option<ResMut<CloudRender>>, frame: Res<FrameCount>,
@@ -364,6 +411,8 @@ fn prepare_textures_and_uniform(
     let (Some(params), Some(mut render)) = (params, render) else { return };
     render.shadow_ubo.set(params.shadow_draw_gpu);
     render.shadow_ubo.write_buffer(&device, &queue);
+    render.shadow_far_ubo.set(params.far_draw_gpu);
+    render.shadow_far_ubo.write_buffer(&device, &queue);
     render.shadow_present_ubo.set(params.shadow_present);
     render.shadow_present_ubo.write_buffer(&device, &queue);
     render.storm_ubo.set(params.storm);
@@ -508,7 +557,7 @@ fn prepare_bind_groups(
     views: Query<(Entity, &ExtractedAtmosphere, &AtmosphereTextures, &CloudTextures, &CloudResolveUbo)>,
 ) {
     let (Some(params), Some(render)) = (params, render) else { return };
-    let (Some(base), Some(detail), Some(map), Some(ground), Some(oro)) = (images.get(&params.base), images.get(&params.detail), images.get(&params.map), images.get(&params.ground), images.get(&params.oro)) else { return };
+    let (Some(base), Some(detail), Some(map), Some(ground), Some(oro), Some(high)) = (images.get(&params.base), images.get(&params.detail), images.get(&params.map), images.get(&params.ground), images.get(&params.oro), images.get(&params.high)) else { return };
     let (Some(a), Some(s), Some(t), Some(v), Some(u), Some(storms), Some(flash)) = (atmo_uniforms.binding(), settings_uniforms.binding(), transforms.uniforms().binding(), view_uniforms.uniforms.binding(), render.ubo.binding(), render.storm_ubo.binding(), render.flash_ubo.binding()) else { return };
     for (e, extracted, atmo, tex, ubo) in &views {
         let Some(medium) = gpu_media.get(extracted.medium) else { continue };
@@ -521,13 +570,14 @@ fn prepare_bind_groups(
             &oro.texture_view, &render.clamp, &ground.texture_view,
         )));
         let composite = device.create_bind_group("cloud_composite", &cache.get_bind_group_layout(&render.composite), &BindGroupEntries::sequential((
-            &tex.write.default_view, &render.clamp, &tex.flash.default_view, &tex.t.default_view, u.clone(),
+            &tex.write.default_view, &render.clamp, &tex.flash.default_view, &tex.t.default_view, u.clone(), &high.texture_view, &render.repeat,
         )));
         let Some(ru) = ubo.0.binding() else { continue };
         let resolve = device.create_bind_group("cloud_resolve", &cache.get_bind_group_layout(&render.resolve), &BindGroupEntries::sequential((
             ru, &tex.cur.default_view, &tex.t.default_view, &tex.read.default_view, &render.clamp, &tex.cread.default_view,
         )));
         let shadow = render.shadow_ubo.binding().map(|b| device.create_bind_group("cloud_shadow", &cache.get_bind_group_layout(&render.shadow_layout), &BindGroupEntries::sequential((b,))));
+        let shadow_far = render.shadow_far_ubo.binding().map(|b| device.create_bind_group("cloud_shadow_far", &cache.get_bind_group_layout(&render.shadow_layout), &BindGroupEntries::sequential((b,))));
         let shadow_present = match (render.shadow_present_ubo.binding(), images.get(&params.shadow_done), images.get(&params.shadow_prev)) {
             (Some(b), Some(done), Some(prev)) => Some(device.create_bind_group("cloud_shadow_present", &cache.get_bind_group_layout(&render.shadow_present_layout), &BindGroupEntries::sequential((
                 b, &done.texture_view, &prev.texture_view, &render.clamp,
@@ -542,7 +592,7 @@ fn prepare_bind_groups(
         let shaft_comp = device.create_bind_group("cloud_shaft_comp", &cache.get_bind_group_layout(&render.shaft_comp), &BindGroupEntries::sequential((
             if params.shaft.temporal > 0.0 { &tex.swrite.default_view } else { &tex.scur.default_view }, &tex.st.default_view, &render.clamp, shaft_ubo,
         )));
-        commands.entity(e).insert(CloudBindGroups { atmo: atmo_bg, cloud, composite, resolve, shadow, shadow_present, shaft, shaft_resolve, shaft_comp });
+        commands.entity(e).insert(CloudBindGroups { atmo: atmo_bg, cloud, composite, resolve, shadow, shadow_far, shadow_present, shaft, shaft_resolve, shaft_comp });
     }
 }
 
@@ -570,10 +620,27 @@ fn skipped(_pass: &str) -> bool { false }
 fn clouds_march(
     view: ViewQuery<(&CloudTextures, &CloudBindGroups, &DynamicUniformIndex<GpuAtmosphere>, &DynamicUniformIndex<GpuAtmosphereSettings>, &AtmosphereTransformsOffset, &ViewUniformOffset)>,
     render: Option<Res<CloudRender>>, params: Option<Res<CloudParams>>, images: Res<RenderAssets<GpuImage>>, cache: Res<PipelineCache>, mut ctx: RenderContext,
-    drawn: Local<std::sync::atomic::AtomicU32>, frame: Res<FrameCount>, timing: Option<Res<PassTiming>>,
+    drawn: Local<std::sync::atomic::AtomicU32>, frame: Res<FrameCount>, timing: Option<Res<PassTiming>>, mut march_far: Local<Option<CachedRenderPipelineId>>,
 ) {
     let Some(render) = render else { return };
-    let Some(pipeline) = cache.get_render_pipeline(render.march) else { return };
+    // The far term of clouds.look.air_scale is compiled in only while air_scale_far_m is on (clouds_march.wesl `air_scale_at`): a second march pipeline, queued the first
+    // time. Until it has compiled the plain march draws, so the march and the cookie do not skip frames.
+    let far = params.as_ref().is_some_and(|p| p.gpu.air_scale_far_m > 0.0);
+    let id = crate::variant_or_plain(far.then(|| {
+        *march_far.get_or_insert_with(|| cache.queue_render_pipeline(RenderPipelineDescriptor {
+            label: Some("cloud_march_far_air".into()),
+            layout: vec![render.atmo.clone(), render.cloud.clone()],
+            vertex: render.fullscreen.to_vertex_state(),
+            fragment: Some(FragmentState {
+                shader: render.march_shader.clone(), entry_point: Some("march".into()), shader_defs: vec!["AIR_FAR".into()],
+                targets: vec![Some(ColorTargetState { format: TextureFormat::Rgba16Float, blend: None, write_mask: ColorWrites::ALL }),
+                    Some(ColorTargetState { format: TextureFormat::R32Float, blend: None, write_mask: ColorWrites::ALL }),
+                    Some(ColorTargetState { format: TextureFormat::Rgba16Float, blend: None, write_mask: ColorWrites::ALL })], ..default()
+            }),
+            ..default()
+        }))
+    }), |id| cache.get_render_pipeline(id).is_some(), || render.march);
+    let Some(pipeline) = cache.get_render_pipeline(id) else { return };
     let ts = |i: u32| timing.as_ref().map(|t| wgpu::RenderPassTimestampWrites { query_set: &t.qs, beginning_of_pass_write_index: Some(2 * i), end_of_pass_write_index: Some(2 * i + 1) });
     let (tex, bg, atmo_i, settings_i, transforms_i, view_i) = view.into_inner();
     // Cloud shadow cookie: once per frame (the first view). The band draw goes into the back image (every `shadow_every` frames' cycle,
@@ -588,6 +655,24 @@ fn clouds_march(
                     label: Some("cloud_shadow"),
                     color_attachments: &[Some(RenderPassColorAttachment { view: &img.texture_view, depth_slice: None, resolve_target: None, ops: Operations { load, store: StoreOp::Store } })],
                     depth_stencil_attachment: None, timestamp_writes: ts(0), occlusion_query_set: None, multiview_mask: None,
+                });
+                if bands > 1 {
+                    let h = img.texture.height();
+                    pass.set_scissor_rect(0, h * band / bands, img.texture.width(), h * (band + 1) / bands - h * band / bands);
+                }
+                pass.set_pipeline(sp);
+                pass.set_bind_group(0, &bg.cloud, &[]);
+                pass.set_bind_group(1, sbg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            // Far cookie: one band per frame into its back image, only while clouds.shadow_far_m > 0 (no timer: the cost gate times the near passes).
+            if let (true, Some(sp), Some(sbg), Some(img)) = (params.far_draw, cache.get_render_pipeline(render.shadow_pipeline), &bg.shadow_far, images.get(&params.far_back)) {
+                let (band, bands) = (params.far_band.0, params.far_band.1.max(1));
+                let load = if bands > 1 { LoadOp::Load } else { LoadOp::Clear(default()) };
+                let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+                    label: Some("cloud_shadow_far"),
+                    color_attachments: &[Some(RenderPassColorAttachment { view: &img.texture_view, depth_slice: None, resolve_target: None, ops: Operations { load, store: StoreOp::Store } })],
+                    depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
                 });
                 if bands > 1 {
                     let h = img.texture.height();

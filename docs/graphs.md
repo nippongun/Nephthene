@@ -14,6 +14,25 @@ Each executor scores out of 10, from the verifier's report and the planner's rea
 
 Tokens are input (with cache reads) / output.
 
+## 2026-11-13: cloud look slice 1 (branch `claude/cloud-look`)
+
+Goal: the research report's items 1-4 (docs/research/clouds_quality.md) as clouds.look knobs, off by default. Plan: docs/plans/cloud_look_1.md.
+Executors `quick` (Haiku), sequential; verifier Sonnet. Five workflow launches, every restart caused by the planner, not the executors:
+
+| Node | Result |
+|---|---|
+| N1-config, N2-uniform | knobs and uniform tail; pins pass |
+| N3-ms | blocked honestly: the golden pack was stale and red on main too. Planner replaced the golden check with a same-pixels check against a main build (/tmp/neph_same.sh) |
+| N4-density | edit right; failed only on a missing structured_output call. Planner dropped the schema for a `BLOCKED:` line |
+| N5-billows | right; the planner's parser misread "BLOCKED-free ... DONE" |
+| N6-phase, N7-knobs | right |
+| N8-gates | blocked honestly with PNG descriptions: G49 measured the ground (sky_east), G48 scored tonemapped luma where ambient dominates. Planner moved G49 to sky_up and G48 to the direct-light probe (budget 2x, reason stated) |
+| N9-cost | blocked honestly: undecided on a busy Mac; the verifier later got a decided pass |
+| N10-docs | right |
+
+Verifier: FAIL on the golden pack only, which the owner had regenerated himself; everything else passed (G44-G50, G47, cost, same pixels 0-1 levels).
+Learned: test a gate metric on the pose first (ground in frame, tonemap compression); check blocked by an explicit `BLOCKED:` line, not by schemas; with a stale golden pack, compare against a main build.
+
 ## 2026-10-23: cloud edge LOD (branch `claude/cloud-edge-lod`)
 
 Goal: a toggle that reduces cloud march steps and detail erosion by screen radius, off by default. Two runs.

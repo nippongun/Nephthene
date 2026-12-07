@@ -75,3 +75,27 @@ impl Plugin for NephthenePlugin {
         app.add_plugins(panel::PanelPlugin);
     }
 }
+
+/// The pipeline a pass draws with while a knob may swap its shader variant in: the variant once `ready` says it has compiled, else the plain one
+/// (`plain` runs only then, so a variant that is not wanted costs nothing). A pass that returns until its variant is ready skips frames.
+pub(crate) fn variant_or_plain<T: Copy>(variant: Option<T>, ready: impl Fn(T) -> bool, plain: impl FnOnce() -> T) -> T {
+    match variant { Some(v) if ready(v) => v, _ => plain() }
+}
+
+#[cfg(test)]
+mod variant_tests {
+    use super::variant_or_plain;
+
+    #[test]
+    fn a_variant_that_is_still_compiling_falls_back_to_the_plain_one() {
+        assert_eq!(variant_or_plain(Some(2), |_| false, || 1), 1, "variant not ready: the plain pipeline draws, the pass does not return");
+        assert_eq!(variant_or_plain(Some(2), |v| v == 2, || 1), 2, "variant ready: it draws");
+    }
+
+    #[test]
+    fn no_variant_asked_for_draws_the_plain_one_and_queues_nothing() {
+        assert_eq!(variant_or_plain(None, |_| true, || 1), 1);
+        // The ready test is never consulted without a variant: nothing to compile.
+        assert_eq!(variant_or_plain(None::<u32>, |_| panic!("asked about a variant nobody wanted"), || 1), 1);
+    }
+}

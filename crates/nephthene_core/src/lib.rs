@@ -17,7 +17,9 @@ pub mod fog;
 pub mod lightning;
 pub mod air;
 pub mod climate;
+pub mod cycle;
 pub mod terrain;
+pub mod high_layer;
 pub use config::{AirCfg, Clock, ClimateCfg, Clouds, Config, Fog, MapCfg, Moon, OroCfg, RainCfg, Shafts, Sky, Stars, Wind};
 use serde::Deserialize;
 

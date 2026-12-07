@@ -75,10 +75,10 @@ fn ground_y(xz: vec2<f32>) -> f32 {
 
 fn map_at(xz: vec2<f32>) -> vec4<f32> { return map_sample(u, map_tex, map_sampler, oro_tex, oro_sampler, xz); }
 // (density, density before the detail erosion, cloud type) of the shell.
-fn density2_shell(xz: vec2<f32>, alt: f32, h: f32, detail: bool) -> vec3<f32> {
-    return density2_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, detail, false);
+fn density2_shell(xz: vec2<f32>, alt: f32, h: f32, detail: bool, mean_erode: bool, fp: f32) -> vec3<f32> {
+    return density2_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, detail, mean_erode, fp);
 }
-fn density_shell(xz: vec2<f32>, alt: f32, h: f32, detail: bool) -> f32 { return density2_shell(xz, alt, h, detail).x; }
+fn density_shell(xz: vec2<f32>, alt: f32, h: f32, detail: bool, mean_erode: bool, fp: f32) -> f32 { return density2_shell(xz, alt, h, detail, mean_erode, fp).x; }
 // ---- Storm cells read from the `storms` uniform (the same few functions live in clouds_shadow.wesl; WGSL cannot pass a uniform
 // pointer, and passing the 1 KB struct by value hung the GPU). ----
 fn cell(i: u32) -> StormCell { return storm_unpack(storms.cells[4u * i], storms.cells[4u * i + 1u], storms.cells[4u * i + 2u], storms.cells[4u * i + 3u]); }
@@ -150,10 +150,10 @@ fn storm_at(xz: vec2<f32>, alt: f32, detail: bool) -> vec3<f32> {
 }
 
 // Shell plus storm cells (the light march sees both). With no storms this is exactly the shell, as before.
-fn density(xz: vec2<f32>, alt: f32, h: f32, detail: bool) -> f32 {
-    if storms.n == 0u { return density_shell(xz, alt, h, detail); }
+fn density(xz: vec2<f32>, alt: f32, h: f32, detail: bool, mean_erode: bool, fp: f32) -> f32 {
+    if storms.n == 0u { return density_shell(xz, alt, h, detail, mean_erode, fp); }
     var d = 0.0;
-    if h >= 0.0 && h <= 1.0 { d = density_shell(xz, alt, h, detail); }
+    if h >= 0.0 && h <= 1.0 { d = density_shell(xz, alt, h, detail, mean_erode, fp); }
     return max(d, storm_at(xz, alt, detail).x);
 }
 
@@ -198,7 +198,7 @@ fn storm_interval(o: vec3<f32>, d: vec3<f32>, R: f32, alt0: f32) -> vec2<f32> {
 
 // Light reaching point `p` (planet-centred) from a body along `l`, scattered toward the eye (cosine `cv`).
 // `h` height fraction, `base` cheap density at the sample (Nubis in-scatter probability, untuned constants).
-fn body_light(p: vec3<f32>, r: f32, xz: vec2<f32>, alt: f32, l: vec3<f32>, color: vec3<f32>, cv: f32, rb: f32, rt: f32, jit: f32, h: f32, base: f32) -> vec3<f32> {
+fn body_light(p: vec3<f32>, r: f32, xz: vec2<f32>, alt: f32, l: vec3<f32>, color: vec3<f32>, cv: f32, rb: f32, rt: f32, jit: f32, h: f32, base: f32, foot: f32) -> vec3<f32> {
     if dot(color, color) <= 0.0 { return vec3(0.0); }
     let ta = atmo_transmittance(r, dot(p / r, l));
     if dot(ta, ta) <= 0.0 { return vec3(0.0); }
@@ -207,9 +207,15 @@ fn body_light(p: vec3<f32>, r: f32, xz: vec2<f32>, alt: f32, l: vec3<f32>, color
     var start = 0.0;
     for (var j = 0u; j < 6u; j++) {
         let len = select(u.light_first * f32(1u << j), u.light_far, j == 5u);
-        let q = l * (start + len * (0.25 + 0.5 * jit));
-        let a = alt + q.y;
-        od += density(xz + q.xz, a, (a - (rb - atmosphere.inner_radius)) / (rt - rb), false) * len;
+        // clouds.light_far_taps: the far segment takes this many taps, stratified over it, each in the middle half of its own share (1 = the one tap).
+        // One density call site for every case: a second one changes how the shader compiler contracts the one-tap path (1 px at 1 level).
+        let tp = select(1u, max(u.light_far_taps, 1u), j == 5u);
+        let share = len / f32(tp);
+        for (var m = 0u; m < tp; m++) {
+            let q = l * (start + share * (f32(m) + 0.25 + 0.5 * jit));
+            let a = alt + q.y;
+            od += density(xz + q.xz, a, (a - (rb - atmosphere.inner_radius)) / (rt - rb), false, u.light_mean_erode != 0u, max(foot, share)) * share;
+        }
         start += len;
     }
     od *= u.extinction;
@@ -217,11 +223,15 @@ fn body_light(p: vec3<f32>, r: f32, xz: vec2<f32>, alt: f32, l: vec3<f32>, color
     var a = 1.0;
     var b = 1.0;
     var k = 1.0;
-    for (var o = 0; o < 3; o++) {
-        s += a * exp(-od * b) * phase(cv, k);
-        a *= 0.5;
-        b *= 0.5;
-        k *= 0.5;
+    for (var o = 0u; o < u.ms_octaves; o++) {
+        s += a * exp(-od * b) * phase(u, cv, k);
+        a *= u.ms_a;
+        b *= u.ms_b;
+        k *= u.ms_c;
+    }
+    // Transmittance of a slab that scatters without absorbing (two-stream, Meador & Weaver 1980): the light the octaves lose deep in the cloud. clouds.look.ms_fill, 0 = off.
+    if u.ms_fill > 0.0 {
+        s += u.ms_fill * (0.25 / PI) / (1.0 + u.ms_k * od);
     }
     // In-scatter probability (Nubis 2017), strongest looking away from the body; untuned.
     let hc = saturate(h);
@@ -231,7 +241,9 @@ fn body_light(p: vec3<f32>, r: f32, xz: vec2<f32>, alt: f32, l: vec3<f32>, color
     return color * ta * s * pr;
 }
 
-fn ign_f(p: vec2<f32>) -> f32 { return ign(p, u.frame / u32(u.march_div * u.march_div), u.jitter_step); }
+fn ign_f(p: vec2<f32>) -> f32 {
+    return ign(p, u.frame / u32(u.march_div * u.march_div), u.jitter_step);
+}
 
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -249,6 +261,16 @@ struct MarchOut {
 fn none() -> MarchOut {
     return MarchOut(select(vec4(0.0), vec4(0.0, 0.0, 0.0, 1.0), u.debug != 0u), 0.0, vec4(0.0));
 }
+
+// clouds.look.air_scale at a cloud `d` metres away. Without AIR_FAR (clouds.look.air_scale_far_m is 0) it is air_scale: the far term is compiled in
+// only while the knob is on (a runtime branch let the compiler contract the march differently, 1 level at one pixel).
+// With it the scale returns to 1 with the distance, smoothstep over 0.25..1 of air_scale_far_m, so far clouds keep their haze.
+// ponytail: the 0.25 start keeps near bases at air_scale; upgrade path: by the air's optical depth.
+@if(!AIR_FAR)
+fn air_scale_at(u: Clouds, d: f32) -> f32 { return u.air_scale; }
+
+@if(AIR_FAR)
+fn air_scale_at(u: Clouds, d: f32) -> f32 { return mix(u.air_scale, 1.0, smoothstep(0.25 * u.air_scale_far_m, u.air_scale_far_m, d)); }
 
 @fragment
 fn march(in: FullscreenVertexOutput) -> MarchOut {
@@ -287,7 +309,7 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     var tr = 1.0;
     var lum = vec3(0.0);
     var lum_f = vec3(0.0);
-    // Debug split of `lum` into direct sun/moon light and sky ambient (only read when u.debug is set).
+    // Split of `lum` into direct sun/moon light and sky ambient (only read when u.debug or u.poster is set).
     var lum_d = vec3(0.0);
     var lum_a = vec3(0.0);
     // Transmittance-weighted front depth of the cloud (Frostbite 2016 eq. 21): sum(T*t) / sum(T) over in-cloud samples.
@@ -296,6 +318,8 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     var av_sum = 0.0;
     var av_w = 0.0;
     var wt = 0.0;
+    // Altitude (m) where the transmittance first falls under 0.5, written only by debug probe 6 (-1: it never does).
+    var top_alt = -1.0;
     var thick = false;
     if has_sh || has_st {
         // Low rays cross the shell obliquely: up to horizon_step_boost x the steps near the horizon so far clouds do not smear into step hatching.
@@ -311,7 +335,7 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
         let tn = select(t1, max(u.far_m, t0), far);
         let dt_far = (t1 - tn) / u.far_samples;
         // Whole shell past the start: long steps from the beginning. Only when far: a ray with no shell (t1 <= t0, storm only) keeps the
-        // old (t1 - t0) / n (a verifier found far off giving those rays dt 0, which broke G32's red arm).
+        // old (t1 - t0) / n (far off once gave those rays dt 0, which broke G32's red arm).
         var far_mode = far && tn <= t0;
         var dt = select((t1 - t0) / n, dt_far, far_mode);
         let cs = dot(d, u.sun_dir);
@@ -337,6 +361,8 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
             + u.moon_color * atmo_transmittance(R, u.moon_dir.y) * max(u.moon_dir.y, 0.0) + PI * l_top;
         let l_gnd = atmosphere.ground_albedo / PI * e_gnd;
         let ds = max((s1 - s0) / u.s_steps, u.s_ds_min);
+        // Angle one pixel of the full-size image spans at this one.
+        let px_ang = length(uv_to_ray_direction((fp + vec2(1.0, 0.0) + 0.5) / vec2(u.full_w, u.full_h)) - d);
         var t = select(t0 + dt * jit, s0 + ds * jit, has_st && (!has_sh || s0 < t0));
         let t_end = select(t0 + dt * n, t1, far);
         var cheap = true;
@@ -358,6 +384,8 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
             let p = o + d * t;
             let r = length(p);
             let h = (r - rb) / (rt - rb);
+            // Footprint of this sample for the noise mips (clouds.noise.mips): the pixel's width at this distance (the light march widens it to its own tap spacing).
+            let foot = t * px_ang;
             let xz = view.world_position.xz + d.xz * t;
             // The ray has entered the terrain: nothing beyond it shows (clouds.over_terrain).
             if u.over_terrain != 0u && view.world_position.y + d.y * t < ground_y(xz) { break; }
@@ -369,11 +397,11 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
             if in_far && !far_mode { far_mode = true; dt = dt_far; cheap = false; t = tn + dt_far * jit; continue; }
             if cheap && !in_st {
                 // Density without detail: if any, back up one full step and march properly from there.
-                if inside && density_shell(xz, alt, h, false) > 0.0 { cheap = false; empty = 0u; t = max(t - dt, t0); } else { t += dt; } // a 2*dt coarse stride skipped thin layers by altitude, which showed as horizontal bands
+                if inside && density_shell(xz, alt, h, false, false, foot) > 0.0 { cheap = false; empty = 0u; t = max(t - dt, t0); } else { t += dt; } // a 2*dt coarse stride skipped thin layers by altitude, which showed as horizontal bands
                 continue;
             }
             var d2 = vec3(0.0);
-            if in_sh && inside { d2 = density2_shell(xz, alt, h, use_detail && (!in_far || u.far_detail > 0.5)); }
+            if in_sh && inside { d2 = density2_shell(xz, alt, h, use_detail && (!in_far || u.far_detail > 0.5), false, foot); }
             var dens = d2.x;
             var sv = vec3(0.0);
             if in_st { sv = storm_at(xz, alt, use_detail && t < u.s_detail_m); }
@@ -391,10 +419,10 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
                     let hs = sv.y;
                     let base = saturate(storm_at(xz, alt, false).x);
                     let q = vec3(xz.x, alt, xz.y);
-                    sd = body_light(p, r, xz, alt, u.sun_dir, u.sun_color, cs, rb, rt, jl, hs, base)
+                    sd = body_light(p, r, xz, alt, u.sun_dir, u.sun_color, cs, rb, rt, jl, hs, base, foot)
                         * exp(-storm_od(q, u.sun_dir, u.s_near, u.s_sun_len, 6u));
                     if dot(u.moon_color, u.moon_color) > 0.0 {
-                        sd += body_light(p, r, xz, alt, u.moon_dir, u.moon_color, cm, rb, rt, jl, hs, base)
+                        sd += body_light(p, r, xz, alt, u.moon_dir, u.moon_color, cm, rb, rt, jl, hs, base, foot)
                             * exp(-storm_od(q, u.moon_dir, u.s_near, u.s_sun_len, 6u));
                     }
                     // Slate, not black: a floor on the sky visibility, varied by the cell's own noise.
@@ -405,18 +433,38 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
                 } else {
                     // The sample's own density before the detail erosion: d2.y, or the same lookup again (skip_empty off, the red arm).
                     var base = saturate(d2.y);
-                    if u.skip_empty == 0u { base = saturate(density_shell(xz, alt, h, false)); }
-                    sd = body_light(p, r, xz, alt, u.sun_dir, u.sun_color, cs, rb, rt, jl, h, base)
-                        + body_light(p, r, xz, alt, u.moon_dir, u.moon_color, cm, rb, rt, jl, h, base);
+                    if u.skip_empty == 0u { base = saturate(density_shell(xz, alt, h, false, false, foot)); }
+                    sd = body_light(p, r, xz, alt, u.sun_dir, u.sun_color, cs, rb, rt, jl, h, base, foot)
+                        + body_light(p, r, xz, alt, u.moon_dir, u.moon_color, cm, rb, rt, jl, h, base, foot);
                     // Sky light: one hemisphere, isotropic; ground bounce below, the real sky above (rising with height).
-                    sa = 0.5 * mix(l_gnd, l_top, saturate(h)) * u.ambient_scale;
+                    // Sky light under thick cloud (clouds.look.ambient_cover): diffuse transmission through a non-absorbing slab, two-stream,
+                    // is 1 / (1 + 0.75 (1 - g) od) (Meador & Weaver 1980; Bohren 1987), so ambient_cover stands for 0.75 (1 - g). od_up is the
+                    // optical depth from the sample up to its column's profile top, as dense as the un-eroded sample. The ground bounce is
+                    // the ground's light after the whole column (the ground lies in the cloud's shadow): od_col, the same transmission.
+                    // The sky/ground weight then runs over the cloud's own profile, not the whole layer (a thin type tops out at a fraction of it).
+                    let ptop = profile_top(d2.z);
+                    // ambient_density_cap > 0: the density of the cloud above and below is the un-eroded one capped at it (see config).
+                    var od_up = u.extinction * base * max(ptop - saturate(h), 0.0) * (rt - rb);
+                    var od_col = u.extinction * base * ptop * (rt - rb);
+                    var rho = base;
+                    if u.ambient_density_cap > 0.0 {
+                        rho = min(base, u.ambient_density_cap);
+                        od_up = u.extinction * rho * max(ptop - saturate(h), 0.0) * (rt - rb);
+                        od_col = u.extinction * rho * ptop * (rt - rb);
+                    }
+                    let l_sky = l_top / (1.0 + u.ambient_cover * od_up);
+                    let l_gb = l_gnd / (1.0 + u.ambient_cover * od_col);
+                    let hw = select(saturate(h), saturate(h / max(ptop, 1e-4)), u.ambient_cover > 0.0); // ponytail: floor against a zero profile top; any value under the smallest real top works
+                    sa = 0.5 * mix(l_gb, l_sky, hw) * u.ambient_scale;
                     if u.amb_occ > 0.0 {
                         // Ambient occlusion (clouds.look.ambient_occlusion): the sky's light crosses the cloud above the sample, the
                         // ground's the cloud below it, each taken as dense as the sample itself (Hillaire 2016), up to the type's
                         // profile top and down to the layer's base.
-                        let k = u.amb_occ * sigma * (rt - rb);
-                        let hs = saturate(h);
-                        sa = 0.5 * (l_gnd * (1.0 - hs) * exp(-k * hs) + l_top * hs * exp(-k * max(profile_top(d2.z) - hs, 0.0))) * u.ambient_scale;
+                        // ambient_density_cap > 0: the capped un-eroded density, not the eroded sample, which jumps inside a step.
+                        var k = u.amb_occ * sigma * (rt - rb);
+                        if u.ambient_density_cap > 0.0 { k = u.amb_occ * u.extinction * rho * (rt - rb); }
+                        let hs = hw;
+                        sa = 0.5 * (l_gb * (1.0 - hs) * exp(-k * hs) + l_sky * hs * exp(-k * max(profile_top(d2.z) - hs, 0.0))) * u.ambient_scale;
                     }
                     if storms.n > 0u {
                         // Field cloud under or near a storm sits in its shadow: the same chord and column as the storm's own samples.
@@ -442,9 +490,10 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
                 // Energy-conserving integration over the step (Hillaire 2016).
                 let e = tr * (s - s * ts);
                 lum += e;
-                if u.debug != 0u {
+                if u.debug != 0u || u.poster != 0u {
                     lum_d += tr * (sd * u.light_gain - sd * u.light_gain * ts);
                     lum_a += tr * (sa - sa * ts);
+                    if u.debug == 6u && top_alt < 0.0 && tr * ts <= 0.5 { top_alt = alt; }
                 }
                 wsum += tr;
                 wt += tr * t;
@@ -470,19 +519,31 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     let t_air = air_segment(rc, mu, tc, u.air_guard);
     let t_inf = sample_transmittance_lut(rc, mu);
     let s_sky = sample_sky_view_lut(rc, direction_world_to_atmosphere(d));
-    let s_air = min(s_sky * (vec3(1.0) - t_air) / max(vec3(1.0) - t_inf, vec3(1e-4)), s_sky);
+    // clouds.look.air_scale scales the in-scatter only, never t_air: a look knob for hosts whose cloud bases should read neutral grey
+    // rather than navy. Physically that air is there, and it still dims what is behind it.
+    let s_air = min(s_sky * (vec3(1.0) - t_air) / max(vec3(1.0) - t_inf, vec3(1e-4)), s_sky) * air_scale_at(u, tc);
 
     var rgb = lum * t_air * view.exposure;
     if u.debug != 0u {
         // Probes (grey, opaque). 1: exposed max channel before the shoulder, /8. 2: direct sun/moon light, /8.
-        // 3: sky ambient, /8 (both luminance). 4: cloud alpha. 5: cloud depth over max_distance.
+        // 3: sky ambient, /8 (both luminance). 4: cloud alpha. 5: cloud depth over max_distance. 6: altitude where the transmittance
+        // first crosses 0.5, over the layer (0 at the base, 1 at the top; 0 where it never does).
+        // ponytail: 0.5 is the half-transmittance convention for "the top of an opaque column"; no reason to tune it.
         var v = 0.0;
         if u.debug == 1u { v = max(rgb.r, max(rgb.g, rgb.b)) / 8.0; }
         else if u.debug == 2u { v = luma(lum_d * t_air * view.exposure) / 8.0; }
         else if u.debug == 3u { v = luma(lum_a * t_air * view.exposure) / 8.0; }
         else if u.debug == 4u { v = alpha; }
+        else if u.debug == 6u { v = saturate((top_alt - u.bottom) / (u.top - u.bottom)) * select(0.0, 1.0, top_alt >= 0.0); }
         else { v = tc / u.max_distance; }
         return MarchOut(vec4(vec3(v), 1.0), tc, vec4(0.0));
+    }
+    if u.poster != 0u {
+        // Poster (clouds.poster): the sun and moon's share of the cloud's light, by luminance, in place of the light, premultiplied by the
+        // opacity like the light so the resolve averages the two together; the composite paints the tones. The flash stays as it is.
+        let ld = luma(lum_d);
+        let lit = ld / max(ld + luma(lum_a), 1e-6);
+        return MarchOut(vec4(vec3(lit * alpha), alpha), tc, vec4(min(lum_f * t_air * view.exposure, vec3(F16_MAX)), 0.0));
     }
     // Highlight shoulder on the cloud's own exposed light only: compress the max channel, keep the hue.
     let m = max(rgb.r, max(rgb.g, rgb.b));

@@ -299,6 +299,70 @@ fn cost_clouds_skip_empty() {
     finish("COST cloud empty-space return", f);
 }
 
+// ---------------------------------------------------------------- look knobs
+
+/// Budget over the defaults frame: the look knobs add arithmetic only, no texture taps, so their cost is under a twentieth of the clouds'
+/// 2.22 ms (docs/decisions.md, skip_empty row). Untuned: 0.1 ms is about what this gate can tell from run-to-run spread on Metal.
+const LOOK_KNOBS_MS: f64 = 0.1;
+
+/// The look knobs (ms_fill, edge_gain, density_top, base_erode, phase_g_fwd, all on) cost at most LOOK_KNOBS_MS over the defaults frame
+/// (shafts off in every arm). Red arm: `clouds.steps` 96 with the knobs at defaults (more taps) must read above the budget, otherwise the
+/// gate cannot fail.
+#[test]
+#[ignore = "manual gate"]
+fn cost_clouds_look_knobs() {
+    if skip() { return; }
+    let r = arms(&[
+        ("cost_look_none", &["clouds.enabled=false", "clouds.shaft_scale=0"], false), ("cost_look_defaults", &["clouds.shaft_scale=0"], false),
+        ("cost_look_on", &["clouds.shaft_scale=0", "clouds.look.ms_fill=1", "clouds.look.edge_gain=2", "clouds.look.density_top=1.5", "clouds.look.base_erode=0.5", "clouds.look.phase_g_fwd=0.85"], false),
+        ("cost_look_red", &["clouds.shaft_scale=0", "clouds.steps=96"], false),
+    ]);
+    let (off, defaults, on, red) = (diff(r[1], r[0]), Cost { ms: r[1].ms, unc: r[1].spread }, Cost { ms: r[2].ms, unc: r[2].spread }, Cost { ms: r[3].ms, unc: r[3].spread });
+    let limit = Cost { ms: r[1].ms + LOOK_KNOBS_MS, unc: r[1].spread };
+    println!("COST clouds look knobs: clouds {off} ms over none; defaults frame {defaults}, knobs on frame {on} ms (budget <= defaults + {LOOK_KNOBS_MS} = {limit}); red arm (steps 96) frame {red}");
+    if software() { return; }
+    let mut f = vec![];
+    at_most(&mut f, "look knobs on (frame)", on, limit);
+    red_above(&mut f, red, limit);
+    finish("COST clouds look knobs", f);
+}
+
+// ---------------------------------------------------------------- cloud look presets
+
+/// Preset F of docs/plans/cloud_look_4.md as `--set` values, with its two cost levers given: `steps` (F 144) and `light_far_taps` (F 8).
+/// F-lite is the same list with 72 and 2. ponytail: the values are the sheet's untuned candidate, copied as written; when the sheet
+/// changes, this list changes with it.
+fn preset(steps: &'static str, taps: &'static str) -> Vec<&'static str> {
+    vec!["clouds.shaft_scale=0", "clouds.light_gain=8", "clouds.ambient_scale=0.3", "clouds.look.ambient_occlusion=0.15", "clouds.shoulder=4",
+        "clouds.shoulder_limit=8", "clouds.look.ms_fill=0.25", "clouds.look.ms_k=0.6", "clouds.look.edge_gain=1.5", "clouds.look.density_top=1.2",
+        "clouds.look.base_erode=0.35", "clouds.look.ambient_cover=0.15", "clouds.look.phase_g_fwd=0.9", "clouds.look.phase_back_mix=0.2",
+        steps, taps, "clouds.light_mean_erode=true", "clouds.look.ambient_density_cap=0.25", "clouds.opaque_alpha=0.99",
+        "clouds.look.air_scale=0.1", "clouds.look.air_scale_far_m=12000", "clouds.noise.mips=true", "clouds.shadow_far_m=80000",
+        "clouds.shadow_far_full_res=true", "clouds.formation.type_var=0.4", "clouds.far_lod.enabled=true", "clouds.high.enabled=true",
+        "clouds.high.mode=0", "clouds.high.coverage=0.5", "clouds.high.optical_depth=0.8", "clouds.high.gain=0.1"]
+}
+
+/// Frame cost of the looks at 1080p (shafts off in every arm): the defaults over `clouds.enabled` false, and preset F and F-lite over the
+/// defaults, each with its uncertainty. Reported, not budgeted: whether F is affordable is the host's call. The one assertion is a
+/// monotonic A-vs-B fact: F-lite drops work (half the steps, a quarter of the far light taps), so it must not cost more than F beyond the
+/// uncertainty.
+#[test]
+#[ignore = "manual gate"]
+fn cost_clouds_presets() {
+    if skip() { return; }
+    let (f_sets, lite_sets) = (preset("clouds.steps=144", "clouds.light_far_taps=8"), preset("clouds.steps=72", "clouds.light_far_taps=2"));
+    let r = arms(&[
+        ("cost_presets_none", &["clouds.enabled=false", "clouds.shaft_scale=0"], false), ("cost_presets_defaults", &["clouds.shaft_scale=0"], false),
+        ("cost_presets_f", &f_sets, false), ("cost_presets_flite", &lite_sets, false),
+    ]);
+    let (clouds, f_over, lite_over, lite_vs_f) = (diff(r[1], r[0]), diff(r[2], r[1]), diff(r[3], r[1]), diff(r[3], r[2]));
+    println!("COST presets (1080p, frame GPU ms): defaults over clouds off {clouds}; F over defaults {f_over}; F-lite over defaults {lite_over}; F-lite minus F {lite_vs_f}");
+    if software() { return; }
+    let mut f = vec![];
+    at_most(&mut f, "F-lite minus F", lite_vs_f, exact(0.0));
+    finish("COST cloud presets", f);
+}
+
 // ---------------------------------------------------------------- rain shafts
 
 /// Budget 0.3 ms: the roadmap's split for the rain shafts (owner's call).

@@ -64,7 +64,7 @@ fn ground_h(xz: vec2<f32>) -> f32 {
 
 // clouds_march.wesl `density(.., detail = false)`.
 fn density(xz: vec2<f32>, alt: f32, h: f32) -> f32 {
-    return density_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, false, false);
+    return density_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, false, false, 0.0);
 }
 
 fn smooth01(lo: f32, hi: f32, x: f32) -> f32 { return smoothstep(lo, hi, x); }
@@ -180,7 +180,7 @@ fn main(in: FullscreenVertexOutput) -> Out {
             let d2 = density(p.xz + sl * (a2 - p.y), a2, 0.7);
             let od = (d1 + d2) * 0.5 * u.extinction * thick * 0.5 / max(u.sun_dir.y, 0.3) * sh.light_od;
             let tcl = mix(exp(-od), exp(-0.2 * od), 0.5);
-            sun = u.sun_color * atmo_transmittance(R + max(p.y, 0.0), u.sun_dir.y) * tcl * phase(cs, 1.0) * u.light_gain;
+            sun = u.sun_color * atmo_transmittance(R + max(p.y, 0.0), u.sun_dir.y) * tcl * phase(u, cs, 1.0) * u.light_gain;
         }
         let s = sh.albedo * (sun + sa);
         let ts = exp(-dens * sh.sigma * dt);

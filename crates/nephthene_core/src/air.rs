@@ -7,7 +7,7 @@
 //!
 //! [`Field`] holds the temperature over the weather map, one force-restore cell per texel block, in the map's frame (it moves with the
 //! weather). Cells store the temperature reduced to `ref_alt_m`; the altitude of the place read applies the lapse rates.
-use crate::{Clock, Config, WeatherMap, climate, config::AirCfg, rain::smoothstep, texel_axis};
+use crate::{Clock, Config, WeatherMap, climate, config::AirCfg, cycle, rain::smoothstep, texel_axis};
 use glam::Vec2;
 
 /// The air at one place: temperature and dew point (deg C) at the altitude read (`ref_alt_m` for [`state`]), relative humidity 0..1,
@@ -112,19 +112,22 @@ impl Field {
         f.temp_c = inputs.iter().map(|(_, a)| mean_c(a, &cfg.clock)).collect();
         let steps = (cfg.air.spin_up_h / SPIN_STEP_H).ceil() as u32;
         let h0 = hour - steps as f32 * SPIN_STEP_H;
-        for s in 0..steps { f.advance(&cfg.clock, &inputs, h0 + SPIN_STEP_H * s as f32, SPIN_STEP_H); }
+        for s in 0..steps { f.advance(cfg, &inputs, h0 + SPIN_STEP_H * s as f32, SPIN_STEP_H); }
         f
     }
 
     /// One step of `dt_h` game hours from `hour`, under the map's cover and the climate under each cell now.
     pub fn step(&mut self, cfg: &Config, map: &WeatherMap, climate: Option<&WeatherMap>, shift: Vec2, hour: f32, dt_h: f32) {
         let inputs = self.inputs(cfg, map, climate, shift);
-        self.advance(&cfg.clock, &inputs, hour, dt_h);
+        self.advance(cfg, &inputs, hour, dt_h);
     }
 
-    fn advance(&mut self, clock: &Clock, inputs: &[(f32, AirCfg)], hour: f32, dt_h: f32) {
+    fn advance(&mut self, cfg: &Config, inputs: &[(f32, AirCfg)], hour: f32, dt_h: f32) {
+        let clock = &cfg.clock;
         let el = crate::sun(clock, hour).0;
-        for (t, (cov, a)) in self.temp_c.iter_mut().zip(inputs) { *t += dt_h * rate(a, clock, *t, el, *cov); }
+        // The map's cover at the hour stepped over (`map.cover_cycle`; exactly the map's own when the cycle is off).
+        let k = cycle::cover_scale(&cfg.map.cover_cycle, clock.day_of_year, hour);
+        for (t, (cov, a)) in self.temp_c.iter_mut().zip(inputs) { *t += dt_h * rate(a, clock, *t, el, cycle::scaled(*cov, k)); }
     }
 
     /// Bilinear temperature reduced to `ref_alt_m` (deg C) at map (x, z), held at the edges (wrapped when the map wraps).
@@ -306,6 +309,24 @@ mod tests {
         let mut red = c.clone();
         red.climate.ignore = true;
         assert!((diff(&red) + 25.0).abs() > 0.25, "red arm (climate.ignore) passes: the gate cannot fail");
+    }
+
+    // The map's cover follows its cycle in the air too (`map.cover_cycle`): a cycle that thickens the cover shades the afternoon, one
+    // that thins it warms it, and a cycle of 1 leaves the field bit for bit.
+    #[test]
+    fn the_cover_cycle_shades_the_air() {
+        use crate::config::{CoverCycle, MapCfg};
+        let map = WeatherMap::procedural(&MapCfg { default_coverage: 0.3, default_coverage_swing: 0.0, ..Default::default() });
+        let at_15h = |cover_cycle: CoverCycle| {
+            let mut c = Config { air: AirCfg { field_px: 1, ..AirCfg::default() }, ..Config::default() };
+            c.map.cover_cycle = cover_cycle;
+            Field::spin_up(&c, &map, None, Vec2::ZERO, 15.0)
+        };
+        let all_day = |v: f32| CoverCycle { enabled: true, hours: vec![12.0], table: vec![vec![v]], reference: 1.0 };
+        let (off, same, thick, clear) = (at_15h(CoverCycle::default()), at_15h(all_day(1.0)), at_15h(all_day(3.0)), at_15h(all_day(0.0)));
+        println!("15 h under cover 0.3: cycle off {:.2} C, x1 {:.2} C, x3 {:.2} C, x0 {:.2} C", off.temp_c[0], same.temp_c[0], thick.temp_c[0], clear.temp_c[0]);
+        assert_eq!(same, off, "a cycle of 1 changed the air");
+        assert!(thick.temp_c[0] < off.temp_c[0] && off.temp_c[0] < clear.temp_c[0], "more cover must shade the afternoon: x3 {}, off {}, x0 {}", thick.temp_c[0], off.temp_c[0], clear.temp_c[0]);
     }
 
     /// A clear map (cover 0.1 everywhere).

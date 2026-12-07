@@ -59,6 +59,7 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>, ground: Opti
         ground: images.add(image(grid.w, grid.h, TextureFormat::R16Float, grid.y.iter().flat_map(|&v| f::f16_bits(v - g_y0).to_le_bytes()).collect())),
         // No clouds: a white cookie (sh_on stays 0 and the shader never reads it).
         cookie: images.add(image(1, 1, TextureFormat::R8Unorm, vec![255])),
+        cookie_far: images.add(image(1, 1, TextureFormat::R8Unorm, vec![255])),
         // ponytail: 64^3 cells of noise lattice: tiles every 64 noise cells (16 km at the 250 m breakup cell), too far to see.
         noise: images.add({ let mut im = Image::new(Extent3d { width: 64, height: 64, depth_or_array_layers: 64 }, TextureDimension::D3, f::noise_lattice(64), TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD); im.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST; im }),
         render_scale: wx.cfg.ground_fog.render_scale,
@@ -192,19 +193,27 @@ fn drive(
     (g.top_billow, g.billow_tile, g.mie_g, g.mie_beta, g.ray_beta) = (c.top_billow_m, c.billow_tile_m, sky.mie_asymmetry, sky.mie_scattering, Vec3::new(5.802e-6, 13.558e-6, 33.1e-6));
     g.hash_noise = c.hash_noise as u32 as f32;
     (g.top_fade, g.cloud_diffuse, g.cloud_cover) = (c.top_fade_m, c.cloud_diffuse, if c.ignore_cloud_sky { 0.0 } else { cover });
-    let mut cookie = None;
+    let (mut cookie, mut cookie_far) = (None, None);
+    g.sh_far_on = 0.0;
     if let Some(cp) = clouds {
         let s = &cp.shadow_gpu;
         (g.sh_origin, g.sh_right, g.sh_up, g.sh_half, g.sh_on) = (s.origin, s.right, s.up, wx.cfg.clouds.shadow_half_m, 1.0);
         cookie = Some(cp.shadow.clone());
+        // The far cookie and its frame (a frame with no axes is the one before the first cycle finished).
+        let (c, f) = (&wx.cfg.clouds, &cp.far_gpu);
+        (g.sh_far_origin, g.sh_far_right, g.sh_far_up, g.sh_far_half) = (f.origin, f.right, f.up, f.half_m);
+        (g.sh_far_direct, g.sh_far_blend, g.sh_far_full) = (c.shadow_far_direct, c.shadow_far_blend, c.shadow_far_full_res as u32 as f32);
+        g.sh_far_on = (c.shadow_far_m > 0.0 && f.right != Vec3::ZERO) as u32 as f32;
+        cookie_far = Some(cp.far_done.clone());
     }
     // The air's shadow: terrain where there is a terrain Ground, the cloud cookie where clouds draw (sky.cloud_shafts).
-    (g.occ_terrain, g.occ_cloud, g.occ_cloud_y) = (b.terrain as u32 as f32, (sky.cloud_shafts && g.sh_on > 0.0) as u32 as f32, wx.cfg.clouds.bottom_m);
+    (g.occ_terrain, g.occ_cloud, g.occ_cloud_y) = (b.terrain as u32 as f32, (sky.cloud_shafts && g.sh_on > 0.0) as u32 as f32, wx.cloud_layer[0]);
     g.occ_cloud_mask = (!sky.cloud_shafts_ignore_clouds) as u32 as f32;
     g.occ_unbounded = sky.cloud_shafts_unbounded as u32 as f32;
     (g.occ_mask_behind, g.occ_scene) = (sky.cloud_shafts_mask_behind as u32 as f32, sky.scene_shadow as u32 as f32);
     g.occ_on = (sky.sun_occlusion && (g.occ_terrain > 0.0 || g.occ_cloud > 0.0 || sky.scene_shadow)) as u32 as f32;
     if let Some(h) = cookie { params.cookie = h; }
+    if let Some(h) = cookie_far { params.cookie_far = h; }
 }
 
 #[cfg(test)]
@@ -219,7 +228,7 @@ mod tests {
         let mut images = Assets::<Image>::default();
         let tex = images.add(image(1, 1, TextureFormat::R16Float, vec![0; 2]));
         world.insert_resource(images);
-        world.insert_resource(FogParams { gpu: FogGpu::default(), map: Handle::default(), ground: tex.clone(), cookie: Handle::default(), noise: Handle::default(),
+        world.insert_resource(FogParams { gpu: FogGpu::default(), map: Handle::default(), ground: tex.clone(), cookie: Handle::default(), cookie_far: Handle::default(), noise: Handle::default(),
             render_scale: 0.25, temporal_alpha: 0.1, still_px: 0.5, cut_deg: 0.0, cut_m: 0.0, timing: false });
         let flat = crate::rain::ground_grid(None);
         world.insert_resource(Baker { grid: Arc::new(flat), terrain: false, field: None, m: vec![], alt: vec![], task: None, pending_h: 0.0, since: 0.0, key: Some([0.0; 10]), cfg: None });
