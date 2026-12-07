@@ -784,11 +784,15 @@ pub struct Rays {
     /// Scene depth (m along the view axis) beyond which a pixel counts as sky for `sky_source`. Untuned: past any room or nearby
     /// building, nearer than the cloud base (clouds.bottom_m 1500).
     pub source_min_m: f32,
+    /// A pixel's light is scaled by what the clouds in front of it let through (1 - cloud alpha), so a sunlit cloud body sends no rays and only the
+    /// sky and the thin cloud edges do. false = a cloud pixel sends light by its colour alone (a bright look, e.g. clouds.light_gain 8, then draws
+    /// hard saturated bars over the cloud bodies: the red arm of G79). Off by default: it changes the default render.
+    pub cloud_block: bool,
 }
 impl Default for Rays {
     fn default() -> Self {
         Rays { enabled: true, strength: 12.0, threshold: 0.8, decay: 0.97, radius: 0.35, samples: 64, render_scale: 0.5, edge_fade: 0.2, flat_source: false, source_max: 2.0, source_scale: 0.125,
-               local_mean: true, mean_width: 0.03, sky_source: true, source_min_m: 1000.0 }
+               local_mean: true, mean_width: 0.03, sky_source: true, source_min_m: 1000.0, cloud_block: false }
     }
 }
 
