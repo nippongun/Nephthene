@@ -23,6 +23,8 @@ struct Rays {
     // rays.sky_source (1 = a pixel sends light only if its depth is below depth_max), depth_max = near / rays.source_min_m (reverse Z).
     sky_source: u32,
     depth_max: f32,
+    // rays.cloud_block (1 = a source pixel's light is scaled by 1 - the cloud march's alpha).
+    cloud_block: u32,
 }
 
 @group(0) @binding(0) var<uniform> r: Rays;
@@ -33,6 +35,8 @@ struct Rays {
 @group(0) @binding(3) var depth: texture_depth_multisampled_2d;
 @if(!MULTISAMPLED)
 @group(0) @binding(3) var depth: texture_depth_2d;
+// The cloud march's resolved colour (premultiplied; alpha = opacity), source pass only.
+@group(0) @binding(4) var clouds: texture_2d<f32>;
 
 // ponytail: largest finite f16; the targets are Rgba16Float and the sun disc is bright enough to overflow them.
 const F16_MAX: f32 = 65504.0;
@@ -56,7 +60,8 @@ fn source(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let dims = vec2<f32>(textureDimensions(depth));
             let z = textureLoad(depth, vec2<i32>(clamp(q * dims, vec2(0.0), dims - 1.0)), 0);
             let sky = r.sky_source == 0u || z <= r.depth_max;
-            acc += select(vec3(0.0), c * (clamp(l - r.threshold, 0.0, r.source_max) / max(l, 1e-4)), sky);
+            let open = select(1.0, 1.0 - textureSampleLevel(clouds, smp, q, 0.0).a, r.cloud_block == 1u);
+            acc += select(vec3(0.0), c * (clamp(l - r.threshold, 0.0, r.source_max) / max(l, 1e-4)) * open, sky);
         }
     }
     return vec4(acc / 16.0, 1.0);
