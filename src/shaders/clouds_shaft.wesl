@@ -27,6 +27,8 @@ struct Shaft {
     streak_hi: f32, gap: f32, albedo: f32, light_od: f32,
     steps: f32,
     temporal: f32,
+    cell_m: f32, cell_fill: f32, cell_jitter: f32, cell_r_lo: f32,
+    cell_r_hi: f32, cell_soft: f32, cell_gap: f32, front_od: f32,
 }
 
 @group(1) @binding(0) var<uniform> u: Clouds;
@@ -72,6 +74,25 @@ fn shaft_density(precip: f32, cloud: f32, streak: f32, hf: f32) -> f32 {
     return gate * streaks * (sh.ground_keep + (1.0 - sh.ground_keep) * clamp(hf, 0.0, 1.0));
 }
 
+// nephthene_core::rain::shaft_cell_mask: discs on a lattice laid in the storm's frame, so a storm rains in separate shafts with dry gaps between them.
+fn cell_mask(rel: vec2<f32>, salt: u32) -> f32 {
+    if sh.cell_m <= 0.0 { return 1.0; }
+    let q = rel / sh.cell_m;
+    let base = floor(q - vec2(0.5));
+    var best = 0.0;
+    for (var j = 0; j <= 1; j++) {
+        for (var i = 0; i <= 1; i++) {
+            let site = base + vec2<f32>(f32(i), f32(j));
+            let k = ((bitcast<u32>(i32(site.x)) * 73856093u) ^ (bitcast<u32>(i32(site.y)) * 19349663u) ^ salt) * 4u;
+            if pcg(k) > sh.cell_fill { continue; }
+            let centre = site + vec2(0.5) + vec2<f32>(pcg(k + 1u) - 0.5, pcg(k + 2u) - 0.5) * 2.0 * sh.cell_jitter;
+            let r = sh.cell_r_lo + (sh.cell_r_hi - sh.cell_r_lo) * pcg(k + 3u);
+            best = max(best, 1.0 - smoothstep(r * (1.0 - sh.cell_soft), r, distance(q, centre)));
+        }
+    }
+    return sh.cell_gap + (1.0 - sh.cell_gap) * best;
+}
+
 // W4a: marched into half-res buffers before the opaque pass (render.rs), resolved over time (clouds_shaft_resolve.wesl) and drawn by
 // clouds_shaft_comp.wesl, which supplies the per-pixel depth from `t_front` (metres along the ray, 0 = no shaft).
 struct Out {
@@ -105,6 +126,7 @@ fn main(in: FullscreenVertexOutput) -> Out {
     var wsum = 0.0;
     var wt = 0.0;
     var t_front = -1.0;
+    var od = 0.0;
     var t_prev = sh.near_m;
     for (var i = 0.0; i < sh.steps; i += 1.0) {
         let f = (i + 1.0 + jit - 0.5) / sh.steps;
@@ -121,7 +143,9 @@ fn main(in: FullscreenVertexOutput) -> Out {
         if (u.s_couple > 0.5) {
             for (var k = 0u; k < storms.n; k++) {
                 let c = storm_unpack(storms.cells[4u * k], storms.cells[4u * k + 1u], storms.cells[4u * k + 2u], storms.cells[4u * k + 3u]);
-                storm = max(storm, storm_precip(u, c, p.xz, p.y));
+                var sp = storm_precip(u, c, p.xz, p.y);
+                if sp > 0.0 { sp *= cell_mask(xz0 - 0.5 * (c.a + c.b), bitcast<u32>(c.dir_angle)); }
+                storm = max(storm, sp);
             }
         }
         let precip = max(select(map_at(p.xz).g, u.precip_override, u.precip_override >= 0.0), storm);
@@ -130,7 +154,13 @@ fn main(in: FullscreenVertexOutput) -> Out {
         let streak = textureSampleLevel(base_tex, noise_sampler, vec3(xz0.x + u.wind.x, p.y, xz0.y + u.wind.y) / vec3(sh.xz_m, sh.y_m, sh.xz_m), 0.0).r;
         let dens = shaft_density(precip, cloud, streak, hf) * smoothstep(sh.near_m, sh.fade_m, t);
         if dens <= 0.0 { continue; }
-        if t_front < 0.0 { t_front = t; }
+        let dod = dens * sh.sigma * dt;
+        if sh.front_od <= 0.0 {
+            if t_front < 0.0 { t_front = t; }
+        } else if t_front < 0.0 && od + dod >= sh.front_od {
+            t_front = (t - dt) + dt * (sh.front_od - od) / max(dod, 1e-9);
+        }
+        od += dod;
         var sun = vec3(0.0);
         if sun_up {
             // The sun ray crosses the cloud layer above this point: two density taps, mid-low and mid-high.
@@ -153,6 +183,7 @@ fn main(in: FullscreenVertexOutput) -> Out {
     }
     if wsum <= 0.0 { return Out(vec4(0.0), 0.0); }
     let tc = wt / wsum;
+    if t_front < 0.0 { t_front = tc; }
     let alpha = 1.0 - tr;
 
     let rc = length(ce);

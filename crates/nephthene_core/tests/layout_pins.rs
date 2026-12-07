@@ -157,6 +157,9 @@ fn shaft_shader_mirrors_rust() {
         "gate * streaks * (sh.ground_keep + (1.0 - sh.ground_keep) * clamp(hf, 0.0, 1.0))",
         "let xz0 = p.xz - sh.slant * (base_y - p.y);",
         "t_end = clamp((base_y - eye.y) / d.y, 0.0, sh.max_m)",
+        "best = max(best, 1.0 - smoothstep(r * (1.0 - sh.cell_soft), r, distance(q, centre)));",
+        "sh.cell_gap + (1.0 - sh.cell_gap) * best",
+        "let k = ((bitcast<u32>(i32(site.x)) * 73856093u) ^ (bitcast<u32>(i32(site.y)) * 19349663u) ^ salt) * 4u;",
     ] { assert!(SHAFT.contains(line), "clouds_shaft.wesl lost `{line}`"); }
 }
 

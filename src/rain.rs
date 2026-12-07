@@ -76,12 +76,12 @@ impl Roofs {
     }
 }
 
-/// Live rain. `intensity` 0..1 at the camera, `wetness` 0..1 of the ground, `vel` the drop velocity (m/s). `snow_vel` the flake velocity (m/s),
+/// Live rain. `intensity` 0..1 at the camera, `wetness` 0..1 of the ground, `vel` the drop velocity (m/s: the mean wind's lean, slewed, so gusts never turn a drop back; `drift` is its integral, what the quads are placed by). `snow_vel` the flake velocity (m/s, same lean; `snow_drift` its integral),
 /// `kind` the precipitation kind 0 rain .. 1 snow (sleet between) at the camera, `sheltered` the camera stands under a [`Shelter`]. `panel` is the panel toggle's
 /// forced precip, `force` is the config's `rain.force`; either replaces the map. `snow_cover` 0..1 the ground's snow from the live
 /// model. These are values at the camera; [`Surfaces`] gives wetness and snow at a chosen (x, z), with roofs and the climate map folded in.
 #[derive(Resource, Default, Clone, Debug)]
-pub struct RainState { pub intensity: f32, pub wetness: f32, pub snow_cover: f32, pub vel: Vec3, pub snow_vel: Vec3, pub kind: f32, pub sheltered: bool, pub panel: Option<f32>, pub force: Option<f32> }
+pub struct RainState { pub intensity: f32, pub wetness: f32, pub snow_cover: f32, pub vel: Vec3, pub snow_vel: Vec3, pub drift: Vec3, pub snow_drift: Vec3, pub kind: f32, pub sheltered: bool, pub panel: Option<f32>, pub force: Option<f32> }
 impl RainState {
     pub fn slant_deg(&self) -> f32 { r::slant_deg(self.vel) }
     pub fn source(&self) -> &'static str { if self.panel.is_some() { "panel" } else if self.force.is_some() { "config rain.force" } else { "weather map" } }
@@ -98,6 +98,7 @@ struct RainGpu {
     g_min: Vec2, g_cell: f32, g_w: u32, g_h: u32,
     snow_vel: Vec3, kind: f32, flake: f32, flake_alpha: f32, flutter_m: f32, flutter_hz: f32, snow_half: f32,
     s_min: Vec2, s_cell: f32, s_w: u32, s_h: u32,
+    drift: Vec3, snow_drift: Vec3,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -193,10 +194,17 @@ fn state(time: Res<Time>, wx: Res<Weather>, mut rain: ResMut<RainState>, cam: Qu
     let force = rain.panel.or(rain.force);
     let c = &wx.cfg.rain;
     rain.intensity = r::intensity(c, &wx.here, force);
-    // The live wind (panel override included) plus the storms' gust front.
-    rain.vel = r::velocity(c, wx.wind + Vec3::new(wx.storm.outflow.x, 0.0, wx.storm.outflow.y), rain.intensity);
+    // The lean follows the mean wind (no gust) plus the storms' outflow, slewed: the quads sit at the integral of this velocity, so a gust
+    // can sway the field slowly but never moves a drop back.
+    let (dt, tau) = (time.delta_secs(), c.lean_tau_s);
+    let mean = w::wind(&w::Wind { gust: 0.0, ..wx.cfg.wind.clone() }, 0.0);
+    let lean = r::lean_wind(mean, wx.storm.outflow);
+    rain.vel = r::slew_vel(rain.vel, r::velocity(c, lean, rain.intensity), tau, dt);
+    let wrap = Vec3::new(2.0 * c.half_m, c.height_m, 2.0 * c.half_m);
+    rain.drift = r::drift_step(rain.drift, rain.vel, dt, wrap);
     rain.kind = r::kind(c, wx.air.precip_kind);
-    rain.snow_vel = r::snow_velocity(c, wx.wind + Vec3::new(wx.storm.outflow.x, 0.0, wx.storm.outflow.y));
+    rain.snow_vel = r::slew_vel(rain.snow_vel, r::snow_velocity(c, lean), tau, dt);
+    rain.snow_drift = r::drift_step(rain.snow_drift, rain.snow_vel, dt, Vec3::new(2.0 * c.snow_half_m, c.height_m, 2.0 * c.snow_half_m));
     // Snow does not wet the ground: only the liquid share counts.
     rain.wetness = r::wetness_step(c, rain.wetness, r::liquid(rain.intensity, rain.kind), time.delta_secs());
     rain.snow_cover = r::snow_cover_step(c, rain.snow_cover, rain.intensity, rain.kind, wx.air.temp_c, time.delta_secs());
@@ -221,6 +229,7 @@ fn drive(time: Res<Time>, wx: Res<Weather>, rain: Res<RainState>, roofs: Option<
         let g = &mut mat.gpu;
         (g.light, g.time, g.vel, g.len, g.sun_dir, g.intensity, g.ground_y) =
             (light, time.elapsed_secs() % 4096.0, rain.vel, r::streak_len(c, rain.vel), w::dir(el, az), rain.intensity, 0.0);
+        (g.drift, g.snow_drift) = (rain.drift, rain.snow_drift);
         (g.snow_vel, g.kind, g.flake, g.flake_alpha, g.flutter_m, g.flutter_hz, g.snow_half) = (rain.snow_vel, rain.kind, c.flake_m, c.flake_alpha, c.flutter_m, c.flutter_hz, c.snow_half_m);
         if let Some(s) = roofs.as_deref() { (g.s_min, g.s_cell, g.s_w, g.s_h) = (Vec2::new(s.grid.min_x, s.grid.max_z), s.grid.cell_m, s.grid.w, s.grid.h); }
         // Splashes come from the liquid share only.
