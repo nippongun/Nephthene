@@ -1,79 +1,172 @@
-# Nephthene
+<h1 align="center">Nephthene</h1>
 
-A weather system for [Bevy](https://bevy.org) 0.20: a clock that drives sun, moon, stars and exposure; a Bevy `Atmosphere` sky with
-dust; HZD-style raymarched volumetric clouds with a temporal resolve; cloud shadows; GPU rain with splashes and wet ground; lightning (branched channels, flash light, strike and thunder messages); distant rain
-shafts; optional storm cells; terrain-following ground fog (valley pools, shallow mist, burn-off); wind; a weather map; wind/rain audio mapping; and a mouse-driven weather panel.
+<p align="center"><b>Weather for <a href="https://bevy.org">Bevy</a>.</b> Volumetric clouds, storms, lightning, rain, snow, valley fog and god rays. All of it runs from one clock and one JSON config.</p>
 
-Two crates:
+<p align="center">
+  <img alt="Bevy 0.20" src="https://img.shields.io/badge/Bevy-0.20-232326">
+  <img alt="Rust 2024" src="https://img.shields.io/badge/Rust-2024-dea584">
+  <img alt="License MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue">
+  <img alt="Status: early" src="https://img.shields.io/badge/status-early%2C%20untuned-orange">
+</p>
 
-| crate | what |
-|---|---|
-| `nephthene_core` (`crates/nephthene_core`) | Pure Rust, no Bevy: `Config`, clock/sun/moon, wind, weather map, ground fog, rain, storm timetable, audio mapping, panel state. Unit and integration tests. |
-| `nephthene` (this package) | The Bevy plugin: render passes, shaders (embedded), systems, the panel. |
+<p align="center"><img src="docs/media/hero_valley_fog.jpg" alt="Dawn over a valley: radiation fog pooled in the valley floor, god rays over the ridge, cumulus lit warm from below"></p>
+<p align="center"><sub>Dawn, 06:12. Radiation fog has pooled on the valley floor and the sun is cutting god rays over the ridge. Every image on this page is a headless render from <code>examples/sky.rs</code>.</sub></p>
 
-## Use
+---
 
-```rust
-app.add_plugins(NephthenePlugin::default());                    // defaults
-app.add_plugins(NephthenePlugin::new(Config::load(path)?));     // from JSON
+| | |
+|:-:|:-:|
+| ![Daytime cumulus](docs/media/cumulus.jpg) | ![A sea of clouds seen from 4.5 km](docs/media/above_clouds.jpg) |
+| **Raymarched cumulus** at 11:00, temporally resolved | **Above the deck**: the same clouds seen from 4.5 km |
+| ![Evening sky with the sun behind clouds](docs/media/evening.jpg) | ![Moonlit night with stars](docs/media/moon.jpg) |
+| **Evening**: Bevy's `Atmosphere` sky with dust | **Night**: the moon, stars and exposure follow the clock |
+| ![A storm cell at dusk with a lightning bolt](docs/media/lightning.jpg) | ![A storm cell with a rain shaft](docs/media/storm_cell.jpg) |
+| **Lightning**: branched channels, a flash light, strike and thunder messages | **Storm cells** with rain shafts and a gust front |
+
+## What's in the box
+
+- 🕐 **Clock**: one clock drives the sun, moon, stars and exposure. Latitude and season are config values.
+- ☁️ **Volumetric clouds**: raymarched in the style of Horizon Zero Dawn, with a temporal resolve, cloud shadows on the ground, towers, cloud streets along the wind and distant and screen-edge LODs.
+- 🌫️ **Ground fog that follows the terrain**: it forms from the air's dew point, pools in valleys and lifts and burns off as the day warms.
+- 🌧️ **Rain and snow on the GPU**: streaks, splashes and flakes. Surfaces get wet and snow-covered, and nothing falls under a `Shelter`.
+- ⛈️ **Storms**: cells with a lifecycle that drift with the wind, bring rain shafts and darken the sky. A "Storm now" button calls one up.
+- ⚡ **Lightning**: branched channels and return strokes. A flash lights the scene, and `LightningStrike` and `Thunder` messages go to your game.
+- 🌡️ **Air and climate**: a temperature field (sun, season, cloud cover) with humidity, a freezing level and a snow line. A paintable climate map sets what each place is like.
+- ⛰️ **Orographic weather**: wind over terrain makes rain and cloud (Smith and Barstad 2004).
+- 🗺️ **A weather map**: paint coverage and precipitation into a PNG. The map moves with the wind and wraps around.
+- 🌬️ **Wind and audio**: wind with gusts, plus a mapping from weather to wind and rain sound levels for your audio code.
+- 🎛️ **A weather panel**: a mouse-driven panel to change any of it live.
+
+## Quick start
+
+```toml
+[dependencies]
+nephthene = { git = "https://github.com/nippongun/Nephthene" }
 ```
 
-The scene provides a camera with `AtmosphereSettings` (add `Exposure` / `DistanceFog` to have them driven) and one `DirectionalLight` with the
-`NephtheneSun` marker. Insert `Ground(HeightGrid)` for terrain-aware rain and mark roof meshes `Shelter`. Nephthene draws the weather
-itself and publishes state: it writes to no material of yours and ships none, so read `Surfaces` for the wetness and snow on the ground
-at any (x, z) and draw it how you like (`examples/sky.rs` has a worked ground material). Read `Weather`
-(hour, wind, local coverage/precip), `RainState`, `Storms`. Order your systems with `NephtheneSet::{Tick, Drive}`. Everything else is `Config`.
+```rust
+use bevy::prelude::*;
+use nephthene::{Config, NephthenePlugin, NephtheneSun};
 
-## Run
+app.add_plugins(NephthenePlugin::default());                    // defaults
+app.add_plugins(NephthenePlugin::new(Config::load(path)?));     // or from JSON
 
-- Example (a window, your terminal only): `cargo run --release --example sky`. Hold the left mouse button and move to look; W/S forward and back, A/D strafe, E up, Q down, Left Shift 5x, wheel changes speed; `` ` `` opens the panel.
-- Headless shot (never opens a window): `cargo run --release --example sky -- --shot sky_west --hour 17.5 --out shots`. Options are listed at the top of `examples/sky.rs`; `--set clouds.update_div=1` overrides any config key, `--config file.json` loads a file, `--print-config` prints the full reference (`config.reference.json`). `--terrain` loads the test valley and `--mountains` a mountain range (poses `mtn_west`, `mtn_east`, `mtn_high`); in the live window `--pose <name>` starts the camera at a pose.
-- Under an agent (`CLAUDECODE=1`) a windowed run refuses to start.
-- Without the panel (feature `panel`, default on): `cargo build --release --example sky --no-default-features`.
+// Your scene: a camera with AtmosphereSettings (add Exposure / DistanceFog to have them driven)
+// and one DirectionalLight marked NephtheneSun.
+commands.spawn((DirectionalLight::default(), NephtheneSun));
+```
 
-## Tests (all headless)
+Nephthene draws the weather and publishes its state. It writes to none of your materials:
 
-- `cargo test --release` runs: core unit and integration tests, the golden still gate (`tests/golden.rs`, goldens in `tests/golden/`, Apple Silicon/Metal), the metric self-test.
-- Manual storm gates G25-G26 (a storm overhead rains on the camera, rain shafts under a storm): `cargo test --release --test storms -- --ignored --nocapture --test-threads=1`.
-- Manual lightning gates G23-G24 (channel reads as a line, flash lights the ground): `cargo test --release --test lightning -- --ignored --nocapture --test-threads=1`.
-- Manual fog gates G15-G16 (terrain, mountain shadow): `cargo test --release --test fog -- --ignored --nocapture --test-threads=1`.
-- Manual cloud gates G7-G14 and G39 (clouds meet a ridge without 8 px steps; a few minutes of GPU): `cargo test --release --test clouds -- --ignored --nocapture --test-threads=1`. Each gate has a red arm made by a config switch, so a passing gate is proven able to fail.
-- Manual distant LOD gate G40 (the frame changes by little; build the example first, `cargo test` does not): `cargo test --release --test far_lod -- --ignored --nocapture --test-threads=1`; its cost half is `cost_clouds_far_lod` in `tests/cost.rs`.
-- Manual edge LOD gate G33 (the switch changes the screen edges, not the centre): `cargo test --release --test edge_lod -- --ignored --nocapture --test-threads=1`.
-- Manual cloud shadow gate G38 (the cookie moves every frame, shadow edges are soft): `cargo test --release --test cookie -- --ignored --nocapture --test-threads=1`.
-- Manual formation gates G44 (cloud streets line up along the wind) and G46 (ambient occlusion shades cloud bodies), and G47 (`clouds.skip_empty` changes no pixel): `cargo test --release --test formation --test skip_empty -- --ignored --nocapture --test-threads=1`; the cost half is `cost_clouds_skip_empty` in `tests/cost.rs`.
-- Manual look gates G48-G50 (`clouds.look`: fill, soft-edge share, outline roughness; G50 also checks `skip_empty` under `base_erode`): `cargo build --release --example sky && cargo test --release --test look --test skip_empty -- --ignored --nocapture --test-threads=1`; the cost half is `cost_clouds_look_knobs` in `tests/cost.rs`.
-- Manual reference-look gates G77, G78, G80 (`clouds.look.light_detail_samples`, `clouds.look.billow_tile_m` with `base_erode` (also `skip_empty` under it), `sky.ground_albedo`): `cargo build --release --example sky && cargo test --release --test look_ref -- --ignored --nocapture --test-threads=1`; cost `cost_clouds_light_detail`. Presets for the look: `examples/presets/fair_cumulus.json` (afternoon) and `fair_cumulus_dusk.json` (sunset), e.g. `--config examples/presets/fair_cumulus.json --hour 17`.
-- Manual silver-lining gate G53 (`clouds.light_mean_erode`: the light march erodes by the detail's mean, so edges toward the sun are brighter; red arm `false`): `cargo test --release --test look -- --ignored --nocapture --test-threads=1 g53`.
-- Manual coverage gate G51 (a coverage c puts cloud over about c of the sky seen from straight below; red arm `clouds.column_cover=false`; build the example first): `cargo test --release --test coverage -- --ignored --nocapture --test-threads=1`. G74 and G75 (same command): `clouds.column_taper` leans the column cap, so `column_cover` keeps its fraction without pillar walls.
-- Manual cover cycle gate G52 (`map.cover_cycle` moves the map's coverage with the clock: three hours of a table read their own coverage from straight below; red arm `map.cover_cycle.enabled=false`; in the same file as G51, same command).
-- Manual poster cloud gate G45 (the hard silhouette of `clouds.poster` does not crawl, still or gliding; red arm: the threshold on the single-frame march; build the example first): `cargo test --release --test poster -- --ignored --nocapture --test-threads=1`.
-- Regenerate goldens after an approved look change: `NEPHTHENE_UPDATE_GOLDEN=1 cargo test --release --test golden golden_cloud_sky`.
-- Python metric tools: `tools/README.md`.
+| read this | to get |
+|---|---|
+| `Weather` | hour, wind, local coverage and precipitation, the air at the camera |
+| `Surfaces` | wetness and snow at any (x, z), for your own ground shader ([`examples/sky.rs`](examples/sky.rs) has a worked one) |
+| `RainState`, `Storms`, `Flashes` | rain, storm cells, lightning |
+| `LightningStrike`, `Thunder` | messages for your gameplay and audio |
 
-## Config
+Insert `Ground(HeightGrid)` for rain and fog that follow the terrain, and mark roof meshes `Shelter`. Order your systems against `NephtheneSet::{Tick, Drive}`.
 
-One struct, `Config` (`crates/nephthene_core/src/config.rs`), JSON, every field defaulted so a file names only what it changes. About 250 values. All defaults are
-starting values and **untuned**. Sections:
+## Try it
+
+```sh
+cargo run --release --example sky                     # fly around (mouse + WASD/QE, ` opens the panel)
+cargo run --release --example sky -- --mountains --pose mtn_high
+cargo run --release --example sky -- --terrain --pose fog_valley
+```
+
+Render a still without opening a window:
+
+```sh
+cargo run --release --example sky -- --shot fog_valley --terrain --hour 6.2 \
+  --set ground_fog.force=0.9 --size 1600x900 --out shots
+```
+
+`--set any.config.path=<json>` overrides any value, and `--print-config` prints all of them. The poses are in [`examples/poses.json`](examples/poses.json) and every flag is listed at the top of [`examples/sky.rs`](examples/sky.rs).
+
+## One config, about 250 values
+
+`Config` ([`crates/nephthene_core/src/config.rs`](crates/nephthene_core/src/config.rs)) is a single serde struct. Every field has a default, so a JSON file names only what it changes:
+
+```json
+{ "clock": { "start_hour": 6.0 }, "clouds": { "coverage_override": 0.5 }, "storms": { "summon_at_start": true } }
+```
+
+No look value is hard-coded in a shader. Each one is a uniform fed from `Config`, so a designer or an agent can change any of them without reading Rust. The full reference is [`config.reference.json`](config.reference.json).
+
+<details>
+<summary>All config sections</summary>
 
 | section | covers |
 |---|---|
 | `clock`, `exposure`, `daylight_ev100`, `ambient_day_brightness`, `fog_brightness` | time of day, latitude, exposure curve, ambient |
-| `fog`, `moon`, `stars`, `sky`, `wind` | dust fog, moon, star field, Mie dust medium, `sky.msaa_fix`, wind and gusts |
-| `map` | world offset of the weather map, built-in procedural map values (tileable: `default_cycles`, `default_phase`, `default_blob`); advection with the wind (`advect`, on by default), `wrap` (on), `start_shift_m`, test switch `static_gpu`; `cover_cycle`: cloud cover through the day and the year, a table by time of year and hour that multiplies the map's coverage (off by default, no default table; panel toggle). See `docs/weather_map.md` |
-| `air` | the temperature field over the weather map (force-restore per cell on the clock: sun, season, latitude, the cell's cloud cover; moves with the map), dew point and humidity, lapse rates, freezing level, snow line, precipitation type (`snow_c`..`rain_c`); `Weather.air` is the air at the ground under the camera, `Weather.air_field` the field. See `docs/air.md` |
-| `climate` | what a place is like: a second map fixed to the world (`climate_map.png`; R temperature offset, G humidity, B ground snow, A ground wetness) or `uniform` without one; it sets each place's restore target, dew point and snow albedo for the air; test switch `ignore`. See `docs/climate.md` |
-| `orographic` | rain and cloud from the wind over the terrain (Smith & Barstad 2004): a tile fixed to the terrain, baked around the camera from `Ground`, combined with the weather map where it is read (precip max, cover weighted add); CPU only so far, off by default via `enabled`; red arm `gain` 0. See `docs/orographic.md` |
-| `clouds` (+ `look`, `noise`, `edge_lod`, `far_lod`, `formation`, `poster`, `layer_cycle`) | layer heights (`layer_cycle`: base and depth by time of year and hour of day, tables like `map.cover_cycle`'s; off by default, no default tables; panel toggle; see `docs/weather_map.md`), march steps, light, shoulder, render scale, update div, shadow cookie, towers, probe view, coverage override (coverage is the vertical cloud fraction with `column_cover`, off by default), edge LOD (fewer march steps and less detail toward the screen edges; off by default, panel toggle), distant LOD (`far_lod`: long steps past `start_m`, 10 km; off by default, panel toggle and sliders; a game sets `ResMut<Weather>.cfg.clouds.far_lod` at any time, read every frame), `look` (untuned, defaults keep the look): `ms_*` diffuse fill for bright bodies, `edge_gain` crisper outlines, `density_top` denser tops, `base_rise` and `top_fade` base and top profile, `base_erode` billowy bases, `phase_*` the phase function; `light_mean_erode` (the light march erodes by the detail's mean, a bright rim toward the sun; off by default, live), `formation` (`type_var`, cloud streets; off by default), poster clouds (`poster`: a hard silhouette and flat tones from the sun's share of the light, for a painted look; off by default, read every frame; a host paints its own tones by replacing `poster_color` in `clouds_composite.wesl`) |
-| `resolve` | temporal resolve: reject gain, still box, fresh confidence, cut thresholds, jitter, the `wide_upsample` switch, and the test switches `no_reproject`, `light_jitter_shared`, `motion_half_px` |
-| `shafts` | rain-shaft pass |
-| `ground_fog` | terrain-following radiation fog: formation from the air's dew point spread (`air`) and wind; burn-off and base lift; valley pooling depth, shallow mist, optics, bake and march (`render_scale`, half resolution by default, depth-aware composite); test switches `ignore_terrain`, `ignore_shadow`, `private_cooling`, `hash_noise`; on by default (`enabled`; the panel's Fog section switches it at runtime). See `docs/fog.md` |
-| `rain` | streaks, splashes, drop kinematics, wetness, rain light, `force` |
-| `storms` (+ `render`, `fx`, `lightning`) | on by default: timetable (`rate_per_km2_hr`: storms form occasionally), cell shape, shader constants, flash schedule, authored storms, `force`; `couple` (storms bring rain, cover, gust front and darker sky light to the camera, and rain shafts); `summon_*` ("Storm now": a mature cell upwind that drifts over you; `summon_at_start` for shots); `lightning` (on): strike, channel shape, return strokes, channel look, flash light, `force_age_s` |
-| `audio` | wind/rain bed mapping (the plugin does not play sound; use `core::audio` from your audio code) |
+| `fog`, `moon`, `stars`, `sky`, `wind` | dust fog, moon, star field, Mie dust medium, `sky.ground_albedo` (the terrain colour: cloud undersides take it), `sky.msaa_fix`, wind and gusts |
+| `map` | the weather map: world offset, built-in procedural map (a sine swell, or a tileable noise field with `default_noise`), advection with the wind, wrap, cover cycle. See [`docs/weather_map.md`](docs/weather_map.md) |
+| `air` | temperature field, dew point, humidity, lapse rates, freezing level, snow line, precipitation type. See [`docs/air.md`](docs/air.md) |
+| `climate` | a climate map fixed to the world (temperature, humidity, ground snow, wetness). See [`docs/climate.md`](docs/climate.md) |
+| `orographic` | rain and cloud from wind over terrain (CPU, off by default). See [`docs/orographic.md`](docs/orographic.md) |
+| `clouds` (+ `look`, `noise`, `formation`, `edge_lod`, `far_lod`, `poster`, `layer_cycle`, `high`) | layer heights (by season and hour with `layer_cycle`), march, light, render scale, shadow cookies (near and far), towers, LODs, look knobs (`ms_*`, `edge_gain`, `base_erode`, `billow_tile_m`, `phase_*`, ...), the high cirrus / altocumulus layer, poster silhouettes. Example looks: [`examples/presets/`](examples/presets/) |
+| `resolve` | temporal resolve: reject gain, jitter, upsampling |
+| `shafts`, `rays` | rain shafts, screen-space god rays |
+| `ground_fog` | formation, burn-off, valley pooling, mist, optics, bake and march. See [`docs/fog.md`](docs/fog.md) |
+| `rain` | streaks, splashes, drop kinematics, wetness, snow cover, rain light |
+| `storms` (+ `render`, `fx`, `lightning`) | timetable, cell shape, coupling to rain and sky, summoning, lightning |
+| `audio` | wind and rain sound mapping (the plugin plays no sound) |
 | `sim` | smoothing, `panel_open` |
 
-## Notes
+</details>
 
-- Bevy 0.20 renders the sky; `sky.msaa_fix` swaps in a per-sample copy of Bevy's `render_sky.wesl` (guard tests in `src/sky/msaa.rs` fail when Bevy changes it).
-- Linux needs the usual Bevy system packages (alsa, udev, wayland/x11); a GPU is required for the shots and gates.
+## Tested like a renderer should be
+
+Visual features are hard to test, so Nephthene uses **gates**. A gate renders headless shots, measures the pixels (lines, blocks, speckle, contrast, cost in ms) and checks the result against a budget with a stated reason.
+
+The point is that **every gate has a red arm**: a config switch that brings the bug back. The gate has to fail with the switch on and pass with it off, which proves it can catch the bug at all. There are about 75 of them, from "clouds meet a ridge without 8 px steps" to "nothing falls indoors".
+
+```sh
+cargo test --release                                  # core tests, golden stills, metric self-test
+cargo test --release --test clouds -- --ignored --nocapture --test-threads=1   # one GPU gate suite
+```
+
+<details>
+<summary>Every gate suite</summary>
+
+All of these are headless. Run each with `cargo test --release --test <suite> -- --ignored --nocapture --test-threads=1`.
+
+| suite | gates |
+|---|---|
+| `clouds` | G7-G14, G39: temporal stability, ridge steps, speckle (a few minutes of GPU time) |
+| `fog` | G15-G21, G34-G36: terrain fog, mountain shadow, god rays |
+| `lightning` | G23-G24, G30: the channel reads as a line, the flash lights the ground |
+| `storms` | G25-G26, G32: a storm overhead rains on the camera, rain shafts under a storm, no strip under distant storms |
+| `snow`, `snow_cover` | G27, G29: flakes in cold air, snow on the ground |
+| `cookie` | G38: the cloud shadow moves every frame and has soft edges |
+| `far_lod`, `edge_lod` | G40, G33: the LODs change little and only where they should (build the example first) |
+| `formation`, `skip_empty`, `coverage` | G44, G46-G47, G51-G52, G73-G75: cloud streets, ambient occlusion, the early return changes no pixel, coverage seen from below, cover cycle, column taper |
+| `look` | G48-G50, G53-G58, G60-G64, G67-G72, G76: look knobs, silver lining, dark undersides, ripple bands, opaque sun disc, neutral bases, mips, high layer, far shadows |
+| `look_ref` | G77, G78, G80: light-march detail, billows at their own scale, ground albedo on cloud undersides |
+| `poster`, `rays_bars` | G45, G79: the poster silhouette does not crawl; no god-ray bars across sunlit clouds |
+| `rays_room`, `glass`, `indoor_air` | G41-G43: indoor scenes, the sun next to opaque walls, glass |
+| `shelter` | G28: nothing falls under a roof |
+| `sky_gates`, `weather`, `orographic`, `panel_scroll` | G1-G2, G22, G31, G37: sky, weather map, orographic rain, panel scrolling |
+| `cost` | ms budgets for each feature switch |
+
+Goldens live in `tests/golden/` (Apple Silicon / Metal). After an approved look change, regenerate them with `NEPHTHENE_UPDATE_GOLDEN=1 cargo test --release --test golden golden_cloud_sky`. The Python metric tools are described in [`tools/README.md`](tools/README.md).
+
+</details>
+
+## Layout
+
+| crate | what |
+|---|---|
+| [`nephthene_core`](crates/nephthene_core) | Pure Rust with no Bevy dependency: `Config`, clock, sun and moon, wind, weather map, air, fog, rain, storm timetable, audio mapping. Unit tested. |
+| `nephthene` | The Bevy plugin: render passes, embedded WGSL shaders in [`src/shaders`](src/shaders), systems and the panel. |
+
+## Status
+
+Nephthene is early. It works and it is tested, but **the defaults are untuned**: every look value is a starting point. The aim is a complete weather system you can direct, and [`docs/roadmap.md`](docs/roadmap.md) tracks it as a 25-row scoreboard. Known bugs are in [`docs/bugs.md`](docs/bugs.md) and design decisions in [`docs/decisions.md`](docs/decisions.md).
+
+Requirements: Bevy 0.20, Rust 1.97 (pinned in `rust-toolchain.toml`) and a GPU. Linux also needs the usual Bevy system packages (alsa, udev, wayland or x11). `sky.msaa_fix` swaps in a per-sample copy of Bevy's `render_sky.wesl`, and guard tests in `src/sky/msaa.rs` fail if Bevy changes that file.
+
+## License
+
+Dual-licensed under MIT or Apache-2.0, at your option.
