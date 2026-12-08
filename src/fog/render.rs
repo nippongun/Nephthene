@@ -97,7 +97,9 @@ pub struct FogParams { pub gpu: FogGpu, pub map: Handle<Image>, pub ground: Hand
     /// History reset on a camera cut (config resolve.cut_deg, resolve.cut_m).
     pub cut_deg: f32, pub cut_m: f32,
     /// clouds.pass_timing: GPU timestamps for the three passes (see FogTiming).
-    pub timing: bool }
+    pub timing: bool,
+    /// ground_fog.keep_stale_view (test red arm).
+    pub keep_stale_view: bool }
 
 pub fn plugin(app: &mut App) {
     app.add_plugins(ExtractResourcePlugin::<FogParams>::default());
@@ -173,6 +175,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
 fn prepare(
     mut commands: Commands, params: Option<Res<FogParams>>, render: Option<ResMut<FogRender>>, cache: Res<PipelineCache>, device: Res<RenderDevice>, queue: Res<RenderQueue>, frame: Res<FrameCount>,
     mut textures: ResMut<TextureCache>, timing: Option<Res<FogTiming>>, views: Query<(Entity, &ExtractedView, &Msaa, &ViewTarget, Option<&MainPassResolutionOverride>, Option<&FogHistory>), With<ExtractedAtmosphere>>,
+    stale: Query<Entity, (With<FogView>, Without<ExtractedAtmosphere>)>,
 ) {
     let (Some(params), Some(mut render)) = (params, render) else { return };
     if params.timing && timing.is_none() && device.features().contains(WgpuFeatures::TIMESTAMP_QUERY) {
@@ -183,6 +186,8 @@ fn prepare(
             sums: [0.0; 3], n: 0, recorded: false,
         });
     }
+    // A view that lost its atmosphere keeps no FogView: its opaque copy would outlive a resize of the target.
+    if !params.keep_stale_view { for e in &stale { commands.entity(e).remove::<(FogView, FogHistory)>(); } }
     render.ubo.set(params.gpu);
     render.ubo.write_buffer(&device, &queue);
     let render = &mut *render;
@@ -337,8 +342,10 @@ pub(crate) fn fog_pass(
 }
 
 /// After the opaque pass, before transparents: copy the scene, so march_low can tell what the transparents (glass) let through.
-fn copy_opaque(view: ViewQuery<(&ViewTarget, &FogView)>, mut ctx: RenderContext) {
+fn copy_opaque(view: ViewQuery<(&ViewTarget, &FogView)>, params: Option<Res<FogParams>>, mut ctx: RenderContext) {
     let (target, fv) = view.into_inner();
+    // A copy into a texture of another size is a wgpu validation error that quits the app; skipping costs one frame of the glass term.
+    if fv.opaque.texture.size() != target.main_texture().size() && !params.is_some_and(|p| p.keep_stale_view) { return; }
     ctx.command_encoder().copy_texture_to_texture(target.main_texture().as_image_copy(), fv.opaque.texture.as_image_copy(), target.main_texture().size());
 }
 

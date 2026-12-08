@@ -20,6 +20,7 @@
 //! `--room-lit` for lit concrete instead of the unlit test colours, `--room-tint` for dark tinted glass (G42), `--room-deep` to put the west wall 13 m away (G43).
 //! `--print-config` prints the effective config as JSON and exits (the reference file).
 //! `--describe` (shots): after the settle frames, prints one `DESCRIBE` line: the weather at the camera (`nephthene_core::dash::describe`).
+//! `--resize-at frame,WxH` (shots): at that frame the camera's render target (and the shot's) becomes a new image of that size; `--atmo-off from,to`: the camera has no `AtmosphereSettings` from frame `from` to frame `to` (G81).
 //! `--no-tonemap` (shots): the shot camera uses `Tonemapping::None`, so a `clouds.debug_view` probe reaches the PNG as written (linear, sRGB-encoded by the target).
 //! Exit codes: 0 ok, 3 timeout, 4 bad argument.
 use bevy::{
@@ -350,14 +351,17 @@ impl Plugin for ShotPlugin {
         for i in 0..seq.as_ref().map_or(0, |s| s.0) { let _ = std::fs::remove_file(format!("{out}/{}_{i:02}.png", p.name)); }
         let turn = a.get("--turn").map(|v| { let (d, n) = v.split_once(',').unwrap_or_else(|| die("--turn deg,frames")); (d.trim().parse::<f32>().unwrap_or(0.0), n.trim().parse::<f32>().unwrap_or(1.0)) });
         let glide = a.get("--glide").map(|v| { let (x, z) = v.split_once(',').unwrap_or_else(|| die("--glide vx,vz")); Vec3::new(x.trim().parse().unwrap_or_else(|_| die("--glide")), 0.0, z.trim().parse().unwrap_or_else(|_| die("--glide"))) });
-        app.insert_resource(Shot { pose: p, out, frames: 0, fired: false, taken: 0, seq, sf: a.num("--scale-factor").unwrap_or(1.0), sway: a.num("--sway"), turn, glide,
+        let pair = |k: &str| a.get(k).map(|v| { let (f, r) = v.split_once(',').unwrap_or_else(|| die(&format!("{k} a,b"))); (f.trim().parse::<u32>().unwrap_or_else(|_| die(k)), r.trim().to_string()) });
+        let resize = pair("--resize-at").map(|(f, s)| { let (w, h) = s.split_once('x').unwrap_or_else(|| die("--resize-at frame,WxH")); (f, [w.parse().unwrap_or_else(|_| die("--resize-at")), h.parse().unwrap_or_else(|_| die("--resize-at"))]) });
+        let atmo_off = pair("--atmo-off").map(|(f, t)| (f, t.parse::<u32>().unwrap_or_else(|_| die("--atmo-off"))));
+        app.insert_resource(Shot { pose: p, resize, atmo_off, out, frames: 0, fired: false, taken: 0, seq, sf: a.num("--scale-factor").unwrap_or(1.0), sway: a.num("--sway"), turn, glide,
                 settle: a.num("--settle").unwrap_or(SETTLE_FRAMES), timeout: a.num("--timeout").unwrap_or(240.0), panel_test: a.has("--panel-test") || a.has("--panel-test-red"), panel_red: a.has("--panel-test-red"), describe: a.has("--describe"), no_tonemap: a.has("--no-tonemap") })
             // Deterministic frames: 60 Hz of simulated time per update, whatever the wall clock does.
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_micros(16_667)))
             .add_systems(Startup, spawn_cam)
             // The sway / turn phase reads the frame count `drive` advances: ordered, so adding systems elsewhere cannot flip which runs first
             // (an unordered pair moved the golden sway frames when the fog plugin added systems).
-            .add_systems(Update, (cam_motion, drive).chain());
+            .add_systems(Update, (cam_motion, shot_hooks, drive).chain());
         #[cfg(feature = "panel")]
         app.add_systems(Update, panel_scroll_test);
     }
@@ -436,14 +440,31 @@ fn panel_scroll_test(shot: Res<Shot>, target: Res<Target>, mut input: MessageWri
 struct Target(Handle<Image>);
 
 #[derive(Resource)]
-struct Shot { pose: Pose, out: String, frames: u32, fired: bool, taken: u32, seq: Option<(u32, u32, Option<Vec<u32>>)>, sf: f32, sway: Option<f32>, turn: Option<(f32, f32)>, glide: Option<Vec3>, settle: u32, timeout: f32, panel_test: bool, panel_red: bool, describe: bool, no_tonemap: bool }
+struct Shot { pose: Pose, resize: Option<(u32, [u32; 2])>, atmo_off: Option<(u32, u32)>, out: String, frames: u32, fired: bool, taken: u32, seq: Option<(u32, u32, Option<Vec<u32>>)>, sf: f32, sway: Option<f32>, turn: Option<(f32, f32)>, glide: Option<Vec3>, settle: u32, timeout: f32, panel_test: bool, panel_red: bool, describe: bool, no_tonemap: bool }
+
+fn target_image(images: &mut Assets<Image>, [w, h]: [u32; 2]) -> Handle<Image> {
+    let mut img = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    img.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
+    images.add(img)
+}
+
+/// `--resize-at` / `--atmo-off`: the host events behind the fog's stale-view crash (a camera that loses its atmosphere, a window that resizes).
+fn shot_hooks(mut commands: Commands, shot: Res<Shot>, mut target: ResMut<Target>, mut images: ResMut<Assets<Image>>, cams: Query<Entity, With<Cam>>, mut frame: Local<u32>) {
+    *frame += 1;
+    let Ok(cam) = cams.single() else { return };
+    if let Some((from, to)) = shot.atmo_off {
+        if *frame == from { commands.entity(cam).remove::<AtmosphereSettings>(); }
+        if *frame == to { commands.entity(cam).insert(AtmosphereSettings::default()); }
+    }
+    if let Some((at, size)) = shot.resize && *frame == at {
+        target.0 = target_image(&mut images, size);
+        commands.entity(cam).insert(RenderTarget::Image(ImageRenderTarget { handle: target.0.clone(), scale_factor: shot.sf }));
+    }
+}
 
 fn spawn_cam(mut commands: Commands, shot: Res<Shot>, cfg: Res<Cfg>, mut images: ResMut<Assets<Image>>) {
     let p = &shot.pose;
-    let [w, h] = p.size.unwrap_or([1600, 900]);
-    let mut img = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
-    img.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
-    let target = images.add(img);
+    let target = target_image(&mut images, p.size.unwrap_or([1600, 900]));
     commands.insert_resource(Target(target.clone()));
     let mut cam = commands.spawn((camera_bundle(&cfg.0), RenderTarget::Image(ImageRenderTarget { handle: target, scale_factor: shot.sf }),
         Transform::from_translation(Vec3::from(p.pos)).looking_at(Vec3::from(p.look_at), Vec3::Y), bevy::ui::IsDefaultUiCamera));
