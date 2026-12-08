@@ -64,7 +64,7 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>, ground: Opti
         noise: images.add({ let mut im = Image::new(Extent3d { width: 64, height: 64, depth_or_array_layers: 64 }, TextureDimension::D3, f::noise_lattice(64), TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD); im.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST; im }),
         render_scale: wx.cfg.ground_fog.render_scale,
         temporal_alpha: wx.cfg.ground_fog.temporal_alpha, still_px: wx.cfg.ground_fog.still_px, cut_deg: wx.cfg.resolve.cut_deg, cut_m: wx.cfg.resolve.cut_m,
-        timing: wx.cfg.clouds.pass_timing,
+        timing: wx.cfg.clouds.pass_timing, keep_stale_view: wx.cfg.ground_fog.keep_stale_view,
     });
     commands.insert_resource(Baker { grid: Arc::new(grid), terrain: ground.is_some(), field: None, m: vec![], alt: vec![], task: None, pending_h: 0.0, since: 0.0, key: None, cfg: None });
 }
@@ -174,6 +174,7 @@ fn drive(
     if wx.rate > 0.0 { *drift += wx.wind.xz() * time.delta_secs(); }
     let body = |l: &DirectionalLight, t: &Transform| (t.back().as_vec3(), l.color.to_linear().to_vec3() * l.illuminance);
     params.render_scale = c.render_scale;
+    params.keep_stale_view = c.keep_stale_view;
     (params.temporal_alpha, params.still_px, params.cut_deg, params.cut_m) = (c.temporal_alpha, c.still_px, wx.cfg.resolve.cut_deg, wx.cfg.resolve.cut_m);
     let g = &mut params.gpu;
     if let Some((l, t)) = sun.iter().next() { (g.sun_dir, g.sun_color) = body(l, t); }
@@ -229,7 +230,7 @@ mod tests {
         let tex = images.add(image(1, 1, TextureFormat::R16Float, vec![0; 2]));
         world.insert_resource(images);
         world.insert_resource(FogParams { gpu: FogGpu::default(), map: Handle::default(), ground: tex.clone(), cookie: Handle::default(), cookie_far: Handle::default(), noise: Handle::default(),
-            render_scale: 0.25, temporal_alpha: 0.1, still_px: 0.5, cut_deg: 0.0, cut_m: 0.0, timing: false });
+            render_scale: 0.25, temporal_alpha: 0.1, still_px: 0.5, cut_deg: 0.0, cut_m: 0.0, timing: false, keep_stale_view: false });
         let flat = crate::rain::ground_grid(None);
         world.insert_resource(Baker { grid: Arc::new(flat), terrain: false, field: None, m: vec![], alt: vec![], task: None, pending_h: 0.0, since: 0.0, key: Some([0.0; 10]), cfg: None });
         let hills = w::rain::HeightGrid { min_x: -12.5, max_z: 12.5, cell_m: 5.0, w: 5, h: 5, y: (0..25).map(|i| i as f32).collect() };
