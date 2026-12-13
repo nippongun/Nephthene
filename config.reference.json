@@ -269,7 +269,11 @@
       "air_scale_far_m": 0.0,
       "lod_bias": 0.0,
       "light_detail_samples": 0,
-      "billow_tile_m": 0.0
+      "billow_tile_m": 0.0,
+      "sky_cone_m": 0.0,
+      "sky_cone_taps": 4,
+      "sky_cone_k": 0.0,
+      "ground_cone_k": 0.0
     },
     "edge_lod": {
       "enabled": false,

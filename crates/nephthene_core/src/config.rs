@@ -502,13 +502,27 @@ pub struct CloudLook {
     /// billows' size is set apart from the clouds' size; the erosion fades out toward the cloud base (flat bases). 0 = the base taps' own
     /// channels (the look before). Untuned.
     pub billow_tile_m: f32,
+    /// Visibility cones: the ambient light of a cloud sample reads the real cloud around it. Points along the vertical at 1/8, 1/4, 1/2 and
+    /// 1 of this distance (m) above the sample (an octave-spaced cone, equal weights, read at coarser noise levels the farther they are) give
+    /// the cover above, and the first two below give the cover below; `sky_cone_k` and `ground_cone_k` turn them into dimming of the sky
+    /// light and of the ground bounce. 0 = off. Untuned; the default keeps the look before.
+    pub sky_cone_m: f32,
+    /// How many of the four points above are read (1..4; the nearest first). Untuned; the default keeps the look before.
+    pub sky_cone_taps: u32,
+    /// Sky light scaled by exp(-sky_cone_k x cover above). 0 = the sky part off: seen from outside, a cloud's visible surface mostly has open
+    /// sky above it, so this part shows little (docs/bugs.md 2026-12-13). Untuned; the default keeps the look before.
+    pub sky_cone_k: f32,
+    /// Ground bounce scaled by exp(-ground_cone_k x cover below): an underside over a lower lobe gets less bounce, so undersides are
+    /// modelled instead of one flat tone. 0 = off. Untuned; the default keeps the look before.
+    pub ground_cone_k: f32,
 }
 impl Default for CloudLook {
     fn default() -> Self {
         CloudLook { cov_boost: 1.5, tower_vsq: 0.3, tower_billow: 0.5, background_blend: 0.05, vary_tile_mul: 2.3,
                     horizon_step_boost: 3.0, horizon_step_y: 0.5, cheap_empty_steps: 6, ambient_occlusion: 0.0,
                     ms_octaves: 3, ms_a: 0.5, ms_b: 0.5, ms_c: 0.5, ms_fill: 0.0, ms_k: 0.11, edge_gain: 1.0, density_top: 1.0,
-                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0, ambient_density_cap: 0.0, air_scale: 1.0, air_scale_far_m: 0.0, lod_bias: 0.0, light_detail_samples: 0, billow_tile_m: 0.0 }
+                    base_rise: [0.03, 0.07], top_fade: [0.75, 0.25], base_erode: 0.0, phase_g_fwd: 0.8, phase_g_back: -0.3, phase_back_mix: 0.3, ambient_cover: 0.0, ambient_density_cap: 0.0, air_scale: 1.0, air_scale_far_m: 0.0, lod_bias: 0.0, light_detail_samples: 0, billow_tile_m: 0.0,
+                    sky_cone_m: 0.0, sky_cone_taps: 4, sky_cone_k: 0.0, ground_cone_k: 0.0 }
     }
 }
 
@@ -1238,6 +1252,18 @@ mod tests {
         s.set_path("clouds.look.ms_fill", "1.0").unwrap();
         assert_eq!(s.clouds.look.ms_fill, 1.0);
         s.clouds.look.ms_fill = c.clouds.look.ms_fill;
+        assert_eq!(s, c);
+    }
+    #[test]
+    fn sky_cone_look_round_trips_and_set_path_changes_only_its_fields() {
+        let c = Config::default();
+        assert_eq!(Config::from_json(&c.to_json()).unwrap(), c);
+        let mut s = Config::default();
+        s.set_path("clouds.look.sky_cone_m", "1500").unwrap();
+        s.set_path("clouds.look.ground_cone_k", "0.5").unwrap();
+        assert_eq!((s.clouds.look.sky_cone_m, s.clouds.look.ground_cone_k), (1500.0, 0.5));
+        s.clouds.look.sky_cone_m = c.clouds.look.sky_cone_m;
+        s.clouds.look.ground_cone_k = c.clouds.look.ground_cone_k;
         assert_eq!(s, c);
     }
 }
