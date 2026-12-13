@@ -193,6 +193,14 @@ struct Clouds {
     light_detail: u32,
     // clouds.look.billow_tile_m: tile (m) of the base billows' own erosion, 0 = the base taps' channels (density2_at).
     billow_tile: f32,
+    // clouds.look.sky_cone_m: distance (m) of the farthest visibility-cone point above a cloud sample, 0 = off.
+    sky_cone_m: f32,
+    // clouds.look.sky_cone_taps: how many of the cone's 4 points are read, nearest first.
+    sky_cone_taps: u32,
+    // clouds.look.sky_cone_k: how fast the sky light falls with the cover above, 0 = off.
+    sky_cone_k: f32,
+    // clouds.look.ground_cone_k: the same falloff for the ground bounce, from two points below the sample, 0 = off.
+    ground_cone_k: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).

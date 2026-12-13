@@ -6,6 +6,7 @@
 //! G77: `clouds.look.light_detail_samples` puts fine structure in the sun's light: the high-pass energy of the direct-light probe inside opaque cloud rises.
 //! G78: `clouds.look.base_erode` with a wide `billow_tile_m` carves large billows: rougher outline, the clouds stay, `clouds.skip_empty` still changes no pixel.
 //! G80: `sky.ground_albedo` reaches the clouds' ground bounce: a warm ground warms the shaded undersides.
+//! G82: `clouds.look.ground_cone_k` (with `sky_cone_m`) makes the ambient read the cloud around each sample: the ambient probe varies more over opaque cloud.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -154,3 +155,37 @@ fn g80_ground_albedo_warms_cloud_undersides() {
     if on - red < G80_WARM { f.push(format!("undersides not warmed: shift {:.2} < {G80_WARM}", on - red)); }
     finish("G80", f);
 }
+
+/// Spread (std) of the ambient probe over opaque cloud, on arm >= 1.3 x red. Reason: the cones read the real cloud around each sample, so
+/// the ambient light varies between open and covered parts; 30% more spread is the least that reads as modelled undersides. A first
+/// version gated the sky cone alone on sky_up and measured nothing (1.01): seen from outside, a cloud's visible surface has open sky
+/// above it (the sky cone moves the ambient by about 1 level, docs/bugs.md); the lower cone carries the effect, so it is the one gated.
+const G82_CONE: f32 = 1.3;
+
+/// Fraction of the frame height, from the bottom, left out of the G82 mask (ground).
+const GROUND_FRAC: f32 = 0.45;
+
+/// Pose `sky_east` hour 16 (cloud sides and bases toward the horizon). Mask = the alpha probe within 2% of its full, minus the ground.
+/// Ambient probe (`debug_view` 3), both arms `sky_cone_m` 1500; on adds `ground_cone_k` 2. Red arm: `ground_cone_k` 0 (ratio 1).
+#[test]
+#[ignore = "manual gate"]
+fn g82_cones_vary_the_ambient() {
+    let cone = "clouds.look.sky_cone_m=1500";
+    let alpha = shot("g82_alpha", "sky_east", &["clouds.debug_view=4", cone]);
+    let full = full_of(&alpha);
+    let sky_h = ((1.0 - GROUND_FRAC) * alpha.height() as f32) as u32;
+    let mask = |x: u32, y: u32| y < sky_h && (alpha.get_pixel(x, y)[0] as f32 - full).abs() <= 0.02 * full;
+    let spread = |im: &RgbImage| {
+        let v: Vec<f32> = (0..sky_h).flat_map(|y| (0..im.width()).map(move |x| (x, y))).filter(|&(x, y)| mask(x, y)).map(|(x, y)| luma(im.get_pixel(x, y))).collect();
+        let m = mean(&v);
+        (mean(&v.iter().map(|x| (x - m) * (x - m)).collect::<Vec<_>>()).sqrt(), v.len())
+    };
+    let (red, n) = spread(&shot("g82_red", "sky_east", &["clouds.debug_view=3", cone, "clouds.look.ground_cone_k=0"]));
+    let (on, _) = spread(&shot("g82_on", "sky_east", &["clouds.debug_view=3", cone, "clouds.look.ground_cone_k=2"]));
+    println!("G82 spread (std) of ambient luma over {n} opaque sky pixels: ground_cone_k 2 {on:.3}, red arm (0) {red:.3}, budget >= {G82_CONE} x red = {:.3}", G82_CONE * red);
+    let mut f = vec![];
+    if n == 0 || red <= 0.0 { f.push("no opaque cloud in the red arm".into()); }
+    if on < G82_CONE * red { f.push(format!("the cones add no ambient variation: {on:.3} < {:.3}", G82_CONE * red)); }
+    finish("G82", f);
+}
+

@@ -227,6 +227,8 @@ pub(crate) fn drive(
     (m.gpu.phase_fwd, m.gpu.phase_back, m.gpu.phase_mix) = (lk.phase_g_fwd, lk.phase_g_back, lk.phase_back_mix);
     // ponytail: light_detail is clamped to 0..=6 only as a loop-bound guard for the light march's 6 segments, not a look value. Upgrade: if the march takes its segment count from a uniform, drop this clamp.
     (m.gpu.light_detail, m.gpu.billow_tile) = (lk.light_detail_samples.clamp(0, 6), lk.billow_tile_m);
+    // ponytail: sky_cone_taps is clamped to 1..=4 only as a loop-bound guard for the cone's 4 fixed tap distances, not a look value. Upgrade: if the distances come from a uniform array, drop this clamp.
+    (m.gpu.sky_cone_m, m.gpu.sky_cone_taps, m.gpu.sky_cone_k, m.gpu.ground_cone_k) = (lk.sky_cone_m, lk.sky_cone_taps.clamp(1, 4), lk.sky_cone_k, lk.ground_cone_k);
     let f = &wx.cfg.clouds.far_lod;
     (m.gpu.far_on, m.gpu.far_m, m.gpu.far_samples, m.gpu.far_detail) = (f.enabled as u32 as f32, f.start_m, f.samples.max(1) as f32, f.detail as u32 as f32);
     let p = &wx.cfg.clouds.poster;

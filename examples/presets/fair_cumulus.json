@@ -17,7 +17,11 @@
    "air_scale_far_m": 12000,
    "cov_boost": 1.0,
    "billow_tile_m": 1200,
-   "light_detail_samples": 2
+   "light_detail_samples": 2,
+   "sky_cone_m": 1500,
+   "ground_cone_k": 2,
+   "ms_octaves": 4,
+   "ms_b": 0.3
   },
   "shoulder": 4,
   "shoulder_limit": 8,

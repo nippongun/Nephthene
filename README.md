@@ -143,7 +143,8 @@ All of these are headless. Run each with `cargo test --release --test <suite> --
 | `far_lod`, `edge_lod` | G40, G33: the LODs change little and only where they should (build the example first) |
 | `formation`, `skip_empty`, `coverage` | G44, G46-G47, G51-G52, G73-G75: cloud streets, ambient occlusion, the early return changes no pixel, coverage seen from below, cover cycle, column taper |
 | `look` | G48-G50, G53-G58, G60-G64, G67-G72, G76: look knobs, silver lining, dark undersides, ripple bands, opaque sun disc, neutral bases, mips, high layer, far shadows |
-| `look_ref` | G77, G78, G80: light-march detail, billows at their own scale, ground albedo on cloud undersides |
+| `look_ref` | G77, G78, G80, G82: light-march detail, billows at their own scale, ground albedo on cloud undersides, visibility cones |
+| `fog_resize` | G81: a camera that loses its atmosphere and is resized does not crash the fog |
 | `poster`, `rays_bars` | G45, G79: the poster silhouette does not crawl; no god-ray bars across sunlit clouds |
 | `rays_room`, `glass`, `indoor_air` | G41-G43: indoor scenes, the sun next to opaque walls, glass |
 | `shelter` | G28: nothing falls under a roof |

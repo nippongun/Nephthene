@@ -356,6 +356,34 @@ fn cost_clouds_light_detail() {
     finish("COST clouds light detail", f);
 }
 
+// ---------------------------------------------------------------- sky cone
+
+/// Budget over the defaults frame: up to 4 base-density lookups (2 texture taps each, at coarse noise levels) per lit eye sample against
+/// about 18-24 taps for the light march, and one light-march segment costs about that. 0.6 ms is that share plus a margin: the gate's
+/// uncertainty decides the close calls, not this number.
+const SKY_CONE_MS: f64 = 0.6;
+
+/// The visibility cones (`clouds.look.sky_cone_m` 1500 with both parts on: 4 points above, 2 below; shafts off in every arm) costs at most SKY_CONE_MS over the defaults frame. Red
+/// arm: the cone with `clouds.steps` 144 (more march segments) must read above the budget, otherwise the gate cannot fail.
+#[test]
+#[ignore = "manual gate"]
+fn cost_clouds_sky_cone() {
+    if skip() { return; }
+    let r = arms(&[
+        ("cost_sky_cone_none", &["clouds.enabled=false", "clouds.shaft_scale=0"], false), ("cost_sky_cone_defaults", &["clouds.shaft_scale=0"], false),
+        ("cost_sky_cone_on", &["clouds.shaft_scale=0", "clouds.look.sky_cone_m=1500", "clouds.look.sky_cone_k=1", "clouds.look.ground_cone_k=2"], false),
+        ("cost_sky_cone_red", &["clouds.shaft_scale=0", "clouds.look.sky_cone_m=1500", "clouds.look.sky_cone_k=1", "clouds.look.ground_cone_k=2", "clouds.steps=144"], false),
+    ]);
+    let (off, defaults, on, red) = (diff(r[1], r[0]), Cost { ms: r[1].ms, unc: r[1].spread }, Cost { ms: r[2].ms, unc: r[2].spread }, Cost { ms: r[3].ms, unc: r[3].spread });
+    let limit = Cost { ms: r[1].ms + SKY_CONE_MS, unc: r[1].spread };
+    println!("COST clouds sky cone: clouds {off} ms over none; defaults frame {defaults}, cones (1500 m, both parts) frame {on} ms (budget <= defaults + {SKY_CONE_MS} = {limit}); red arm (steps 144) frame {red}");
+    if software() { return; }
+    let mut f = vec![];
+    at_most(&mut f, "sky cone on (frame)", on, limit);
+    red_above(&mut f, red, limit);
+    finish("COST clouds sky cone", f);
+}
+
 // ---------------------------------------------------------------- cloud look presets
 
 /// Preset F of docs/plans/cloud_look_4.md as `--set` values, with its two cost levers given: `steps` (F 144) and `light_far_taps` (F 8).

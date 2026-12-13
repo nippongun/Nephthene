@@ -4,6 +4,7 @@
 //   T_air = transmittance eye -> cloud, S_air = sky-view LUT sky scaled to the eye -> cloud segment,
 //   src = shoulder(T_air * L_cloud * exposure) + alpha * S_air * exposure, alpha = 1 - T_cloud (never faded by distance),
 // so thick cloud hides the discs at any distance and far cloud converges to the true sky colour.
+// Visibility cones (clouds.look.sky_cone_m, sky_cone_k, ground_cone_k): the ambient reads the real cloud above and below each sample.
 // The shoulder (config clouds.shoulder, shoulder_limit) is a hue-preserving highlight roll-off on the cloud's own light.
 // Lighting: 6-segment light march (25..400 m doubling + one far segment), Nubis in-scatter probability on direct
 // light, ambient from the real sky (mean of 5 up-taps of the sky-view LUT, ground bounce below) in place of the old tinted
@@ -453,8 +454,34 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
                         od_up = u.extinction * rho * max(ptop - saturate(h), 0.0) * (rt - rb);
                         od_col = u.extinction * rho * ptop * (rt - rb);
                     }
-                    let l_sky = l_top / (1.0 + u.ambient_cover * od_up);
-                    let l_gb = l_gnd / (1.0 + u.ambient_cover * od_col);
+                    // Visibility cones (clouds.look.sky_cone_m): the real cloud above the sample dims the sky light (sky_cone_k) and the cloud
+                    // below dims the ground bounce (ground_cone_k), where the uniform-column terms above assume the column is as dense as the
+                    // sample. Folded into l_sky / l_gb, so both ambient forms below see it. ponytail: points at 1/8, 1/4, 1/2, 1 of sky_cone_m
+                    // (an octave-spaced cone, equal weights), the first two of them below; lift into config if it needs tuning.
+                    var open = 1.0;
+                    var gk = 1.0;
+                    if u.sky_cone_m > 0.0 {
+                        let span = u.top - u.bottom;
+                        if u.sky_cone_k > 0.0 {
+                            let n = min(u.sky_cone_taps, 4u);
+                            var cover = 0.0;
+                            for (var i = 0u; i < n; i++) {
+                                let dz = u.sky_cone_m * exp2(f32(i) - 3.0);
+                                cover += density(xz, alt + dz, (alt + dz - u.bottom) / span, false, false, max(foot, dz));
+                            }
+                            open = exp(-u.sky_cone_k * cover / f32(n));
+                        }
+                        if u.ground_cone_k > 0.0 {
+                            var gcover = 0.0;
+                            for (var i = 0u; i < 2u; i++) {
+                                let dz = u.sky_cone_m * exp2(f32(i) - 3.0);
+                                gcover += density(xz, alt - dz, (alt - dz - u.bottom) / span, false, false, max(foot, dz));
+                            }
+                            gk = exp(-u.ground_cone_k * gcover * 0.5);
+                        }
+                    }
+                    let l_sky = l_top * open / (1.0 + u.ambient_cover * od_up);
+                    let l_gb = l_gnd * gk / (1.0 + u.ambient_cover * od_col);
                     let hw = select(saturate(h), saturate(h / max(ptop, 1e-4)), u.ambient_cover > 0.0); // ponytail: floor against a zero profile top; any value under the smallest real top works
                     sa = 0.5 * mix(l_gb, l_sky, hw) * u.ambient_scale;
                     if u.amb_occ > 0.0 {
