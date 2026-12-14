@@ -485,7 +485,12 @@
     ],
     "snow_roughness": 0.7,
     "cover_slope_lo": 0.6,
-    "cover_slope_hi": 0.85
+    "cover_slope_hi": 0.85,
+    "capture": false,
+    "capture_m": 128.0,
+    "capture_px": 512,
+    "capture_every": 4,
+    "capture_height_m": 300.0
   },
   "storms": {
     "seed": "nephthene",

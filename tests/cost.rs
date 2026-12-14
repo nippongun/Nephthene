@@ -519,3 +519,34 @@ fn cost_rain_off_switch() {
     red_above(&mut f, red, exact(RAIN_OFF_BAND_MS));
     finish("COST rain off switch", f);
 }
+
+// ---------------------------------------------------------------- rain depth capture
+
+/// Budget 0.5 ms: one depth-prepass orthographic render of the scene (with its opaque pass into the small colour target and the sun's
+/// shadow cascades Bevy renders for every active view) every `rain.capture_every` (4) frames at 512², and a 512² fullscreen pass that
+/// turns its depth into heights. A FRAMEMS reading is a median over frames, and with a capture every 4th frame the median frame has
+/// none, so the gate also bounds the amortised cost: a capture on every frame (`rain.capture_every` 1) over off, divided by 4.
+const RAIN_CAPTURE_MS: f64 = 0.5;
+/// The default `rain.capture_every`: the amortised cost is the every-frame cost over this.
+const RAIN_CAPTURE_EVERY: f64 = 4.0;
+
+/// Depth-capture cost, 1080p, rain forced on in every arm: `rain.capture` on over off, and the amortised every-frame cost. Red arm, must
+/// read above budget: a capture every frame at 2048² (`rain.capture_px` 2048), 64x the default's texels per frame.
+#[test]
+#[ignore = "manual gate"]
+fn cost_rain_capture() {
+    if skip() { return; }
+    let r = arms(&[
+        ("cost_capture_off", &["rain.force=1.0"], false), ("cost_capture_on", &["rain.force=1.0", "rain.capture=true"], false),
+        ("cost_capture_every", &["rain.force=1.0", "rain.capture=true", "rain.capture_every=1"], false),
+        ("cost_capture_red", &["rain.force=1.0", "rain.capture=true", "rain.capture_every=1", "rain.capture_px=2048"], false),
+    ]);
+    let (on, amortised, red) = (diff(r[1], r[0]), scale(diff(r[2], r[0]), 1.0 / RAIN_CAPTURE_EVERY), diff(r[3], r[0]));
+    println!("COST rain capture: on {on} ms over off, amortised (every frame / {RAIN_CAPTURE_EVERY}) {amortised} ms (budget {RAIN_CAPTURE_MS}); red arm (every frame, 2048 px) {red}");
+    if software() { return; }
+    let mut f = vec![];
+    at_most(&mut f, "rain capture", on, exact(RAIN_CAPTURE_MS));
+    at_most(&mut f, "rain capture amortised", amortised, exact(RAIN_CAPTURE_MS));
+    red_above(&mut f, red, exact(RAIN_CAPTURE_MS));
+    finish("COST rain capture", f);
+}

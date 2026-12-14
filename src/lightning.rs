@@ -78,7 +78,7 @@ impl Material for BoltMaterial {
 }
 
 #[derive(Component)]
-struct BoltMesh(Handle<BoltMaterial>);
+pub(crate) struct BoltMesh(Handle<BoltMaterial>);
 #[derive(Component)]
 struct FlashLight(usize);
 

@@ -245,6 +245,13 @@ pub fn shelter_grid(boxes: &[(Vec3, Vec3)], cell_m: f32, max_cells: u32) -> Heig
 /// Where precipitation lands at (x, z): the ground, or a roof above it.
 pub fn floor_at(g: &dyn Ground, roofs: &HeightGrid, x: f32, z: f32) -> f32 { g.height(x, z).max(roofs.top(x, z)) }
 
+/// Centre (x, z) of the depth capture (config rain.capture) over a camera at (x, z): snapped to whole texels of `span_m / px`, so a
+/// moving camera shifts the captured heights by whole texels and the map does not swim.
+pub fn capture_centre(x: f32, z: f32, span_m: f32, px: u32) -> [f32; 2] {
+    let t = span_m / px.max(1) as f32;
+    [(x / t).round() * t, (z / t).round() * t]
+}
+
 /// The camera stands under a roof.
 pub fn sheltered(roofs: &HeightGrid, cam: Vec3) -> bool { roofs.top(cam.x, cam.z) > cam.y }
 
@@ -319,6 +326,16 @@ pub fn shaft_t_end(y: f32, dy: f32, base_y: f32, max: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_centre_snaps_to_whole_texels() {
+        let (span, px) = (128.0, 512);
+        let t = span / px as f32;
+        let c = super::capture_centre(10.02, -3.3, span, px);
+        for v in c { assert!((v / t - (v / t).round()).abs() < 1e-4, "{v} is not on a texel"); }
+        assert!((c[0] - 10.02).abs() <= 0.5 * t && (c[1] + 3.3).abs() <= 0.5 * t, "{c:?} is more than half a texel from the camera");
+        assert_eq!(super::capture_centre(10.02 + 0.3 * t, -3.3, span, px), c, "a move under half a texel moved the capture");
+        assert_ne!(super::capture_centre(10.02 + t, -3.3, span, px), c, "a move of a texel must move the capture");
+    }
     use super::*;
     fn rc() -> RainCfg { RainCfg::default() }
     fn sh() -> Shafts { Shafts::default() }

@@ -33,7 +33,7 @@ pub use lightning::{Flashes, LightningStrike, Thunder};
 pub use orographic::Orographic;
 #[cfg(feature = "panel")]
 pub use panel::{Panel, Wid};
-pub use rain::{Ground, RainState, Shelter, Surfaces};
+pub use rain::{Ground, RainCapture, RainState, Shelter, Surfaces};
 pub use sky::{Moon, NephtheneSun, Weather};
 pub use storms::Storms;
 

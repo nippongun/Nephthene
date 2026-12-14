@@ -37,12 +37,17 @@ struct Rain {
     s_h: u32,
     drift: vec3<f32>,   // integral of vel: the quads' place, so a changing wind never moves a drop back
     snow_drift: vec3<f32>,
+    c_min: vec2<f32>,   // depth capture height map (rain.capture): west edge x, north edge z
+    c_span: f32,        // its side (m)
+    c_px: u32,          // texels per side
+    c_on: u32,          // 1 = on; 0 = no capture roof (today's floor)
 }
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(3) @binding(0) var<uniform> u: Rain;
 @group(3) @binding(1) var ground: texture_2d<f32>;
 @group(3) @binding(2) var shelter: texture_2d<f32>;
+@group(3) @binding(3) var capture: texture_2d<f32>;
 
 fn gtex(i: i32, j: i32) -> f32 {
     return textureLoad(ground, vec2<i32>(clamp(i, 0, i32(u.g_w) - 1), clamp(j, 0, i32(u.g_h) - 1)), 0).r;
@@ -64,8 +69,15 @@ fn shelter_h(xz: vec2<f32>) -> f32 {
     if (f.x < 0.0 || f.y < 0.0 || f.x >= f32(u.s_w) || f.y >= f32(u.s_h)) { return NO_ROOF; }
     return textureLoad(shelter, vec2<i32>(floor(f)), 0).r;
 }
-// Mirrors nephthene_core::rain::floor_at: precipitation lands on the ground or a roof above it.
-fn floor_h(xz: vec2<f32>) -> f32 { return max(ground_h(xz), shelter_h(xz)); }
+// The depth capture's height (src/rain/capture.rs): nearest texel; outside it or with the capture off there is no roof.
+fn capture_h(xz: vec2<f32>) -> f32 {
+    if (u.c_on == 0u) { return NO_ROOF; }
+    let f = vec2<f32>(xz.x - u.c_min.x, u.c_min.y - xz.y) * (f32(u.c_px) / u.c_span);
+    if (f.x < 0.0 || f.y < 0.0 || f.x >= f32(u.c_px) || f.y >= f32(u.c_px)) { return NO_ROOF; }
+    return textureLoad(capture, vec2<i32>(floor(f)), 0).r;
+}
+// Mirrors nephthene_core::rain::floor_at: precipitation lands on the ground or a roof above it (a Shelter box or captured geometry).
+fn floor_h(xz: vec2<f32>) -> f32 { return max(max(ground_h(xz), shelter_h(xz)), capture_h(xz)); }
 
 const PCG_MUL: u32 = 747796405u;
 const PCG_ADD: u32 = 2891336453u;

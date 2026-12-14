@@ -109,7 +109,7 @@ No look value is hard-coded in a shader. Each one is a uniform fed from `Config`
 | `resolve` | temporal resolve: reject gain, jitter, upsampling |
 | `shafts`, `rays` | rain shafts, screen-space god rays |
 | `ground_fog` | formation, burn-off, valley pooling, mist, optics, bake and march. See [`docs/fog.md`](docs/fog.md) |
-| `rain` | streaks, splashes, drop kinematics, wetness, snow cover, rain light |
+| `rain` | streaks, splashes, drop kinematics, wetness, snow cover, rain light, `rain.capture` (off by default: a top-down depth capture so rain stops under any opaque geometry, not only `Shelter` meshes) |
 | `storms` (+ `render`, `fx`, `lightning`) | timetable, cell shape, coupling to rain and sky, summoning, lightning |
 | `audio` | wind and rain sound mapping (the plugin plays no sound) |
 | `sim` | smoothing, `panel_open` |
@@ -148,6 +148,7 @@ All of these are headless. Run each with `cargo test --release --test <suite> --
 | `poster`, `rays_bars` | G45, G79: the poster silhouette does not crawl; no god-ray bars across sunlit clouds |
 | `rays_room`, `glass`, `indoor_air` | G41-G43: indoor scenes, the sun next to opaque walls, glass |
 | `shelter` | G28: nothing falls under a roof |
+| `rain_capture` | G83: rain stops under unmarked geometry |
 | `sky_gates`, `weather`, `orographic`, `panel_scroll` | G1-G2, G22, G31, G37: sky, weather map, orographic rain, panel scrolling |
 | `cost` | ms budgets for each feature switch |
 
