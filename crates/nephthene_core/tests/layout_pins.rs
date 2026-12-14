@@ -17,6 +17,7 @@ const SHADOW_PRESENT: &str = include_str!("../../../src/shaders/clouds_shadow_pr
 const SHAFT: &str = include_str!("../../../src/shaders/clouds_shaft.wesl");
 const RESOLVE: &str = include_str!("../../../src/shaders/clouds_resolve.wesl");
 const RAIN: &str = include_str!("../../../src/shaders/rain.wesl");
+const RAIN_CAPTURE: &str = include_str!("../../../src/shaders/rain_capture.wesl");
 const SURFACE: &str = include_str!("../../../examples/surface.wesl");
 const SKY_RS: &str = include_str!("../../../examples/sky.rs");
 const RAIN_RS: &str = include_str!("../../../src/rain.rs");
@@ -140,10 +141,11 @@ fn rain_shader_mirrors_rust_hash() {
         "f32(pcg(v) >> 8u) / 16777216.0", "f32(q) >= u.intensity * f32(u.count)", "cam.x - u.half + rem(",
         "let c = q * 7919u + u32(k);", "let tt = u.time / u.life + hash01(q * 4u);",
         "let fq = q ^ FLAKE_SALT;", "hash01(fq * 4u) < u.kind", "hash01(fq * 4u + 1u)",
-        "fn floor_h(xz: vec2<f32>) -> f32 { return max(ground_h(xz), shelter_h(xz)); }", "floor_h(vec2<f32>(fx, fz))",
+        "fn floor_h(xz: vec2<f32>) -> f32 { return max(max(ground_h(xz), shelter_h(xz)), capture_h(xz)); }", "floor_h(vec2<f32>(fx, fz))",
         "floor_h(vec2<f32>(hx, hz))", "floor_h(vec2<f32>(px0, pz0))",
     ] { assert!(RAIN.contains(line), "rain.wesl lost `{line}`"); }
     assert!(RAIN.contains(&format!("const NO_ROOF: f32 = {:.1};", r::NO_ROOF)), "NO_ROOF differs from rain::NO_ROOF");
+    assert!(RAIN_CAPTURE.contains(&format!("const NO_ROOF: f32 = {:.1};", r::NO_ROOF)), "rain_capture.wesl NO_ROOF differs from rain::NO_ROOF");
     assert_eq!(RAIN.matches("f32(q) >= u.intensity * f32(u.count)").count(), 2, "streaks and splashes both use the prefix rule");
     assert_eq!((r::pcg(0), r::pcg(1), r::pcg(12345)), (129708002, 2831084092, 4099845390));
 }

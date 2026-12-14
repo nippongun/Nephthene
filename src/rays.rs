@@ -90,7 +90,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServ
 
 fn prepare(
     mut commands: Commands, params: Option<Res<RaysParams>>, render: Option<ResMut<RaysRender>>, cache: Res<PipelineCache>, device: Res<RenderDevice>, queue: Res<RenderQueue>,
-    mut textures: ResMut<TextureCache>, views: Query<(Entity, &ExtractedView, &ViewTarget, &Msaa, Option<&MainPassResolutionOverride>)>,
+    mut textures: ResMut<TextureCache>, views: Query<(Entity, &ExtractedView, &ViewTarget, &Msaa, Option<&MainPassResolutionOverride>), Without<crate::rain::RainCapture>>,
 ) {
     let (Some(params), Some(mut render)) = (params, render) else { return };
     let render = &mut *render;

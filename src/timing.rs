@@ -39,6 +39,8 @@ struct FrameTiming {
     qs: wgpu::QuerySet, resolve: wgpu::Buffer, read: Vec<wgpu::Buffer>, ready: Vec<Arc<AtomicBool>>, state: [Slot; SLOTS],
     /// The slot this frame writes, None when it is still in flight (skip) or the frame's span is already written (a second view).
     cur: Option<usize>,
+    /// This frame's span has begun (the first view's frame_start); a later view does not restart it.
+    begun: bool,
     gpu: Vec<f64>, wall: Vec<f64>, last: Option<Instant>, frames: u32,
 }
 
@@ -61,7 +63,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, on: Res<FrameTimingOn
         qs: d.create_query_set(&wgpu::QuerySetDescriptor { label: Some("frame_ts"), ty: wgpu::QueryType::Timestamp, count: 2 * SLOTS as u32 }),
         resolve: d.create_buffer(&BufferDescriptor { label: Some("frame_ts_resolve"), size: STRIDE * SLOTS as u64, usage: BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC, mapped_at_creation: false }),
         read: (0..SLOTS).map(|_| buf(BufferUsages::COPY_DST | BufferUsages::MAP_READ, "frame_ts_read")).collect(),
-        ready: (0..SLOTS).map(|_| default()).collect(), state: [Slot::Free; SLOTS], cur: None,
+        ready: (0..SLOTS).map(|_| default()).collect(), state: [Slot::Free; SLOTS], cur: None, begun: false,
         gpu: Vec::new(), wall: Vec::new(), last: None, frames: 0,
     });
 }
@@ -70,6 +72,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, on: Res<FrameTimingOn
 fn begin_frame(timing: Option<ResMut<FrameTiming>>) {
     let Some(mut t) = timing else { return };
     t.cur = t.state.iter().position(|s| *s == Slot::Free);
+    t.begun = false;
 }
 
 /// Resolve the slots last frame ended, then an empty pass on the view target writes this frame's first timestamp at its beginning.
@@ -82,7 +85,8 @@ fn frame_start(view: ViewQuery<&ViewTarget>, timing: Option<ResMut<FrameTiming>>
         e.copy_buffer_to_buffer(&t.resolve, off, &t.read[s], 0, 16);
         t.state[s] = Slot::Written;
     }
-    let Some(slot) = t.cur else { return };
+    let Some(slot) = t.cur.filter(|_| !t.begun) else { return };
+    t.begun = true;
     drop(ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("frame_ts_start"), color_attachments: &[Some(view.into_inner().get_color_attachment())], depth_stencil_attachment: None,
         timestamp_writes: Some(wgpu::RenderPassTimestampWrites { query_set: &t.qs, beginning_of_pass_write_index: Some(2 * slot as u32), end_of_pass_write_index: None }),
@@ -91,8 +95,9 @@ fn frame_start(view: ViewQuery<&ViewTarget>, timing: Option<ResMut<FrameTiming>>
 }
 
 /// An empty pass on the view target writes the frame's last timestamp at its end (it loads the target, so it follows every pass that
-/// wrote it). The pair is resolved next frame (frame_start).
-fn frame_end(view: ViewQuery<&ViewTarget>, timing: Option<ResMut<FrameTiming>>, mut ctx: RenderContext) {
+/// wrote it). The pair is resolved next frame (frame_start). The rain's depth capture view renders first (order -1) and is not the
+/// frame's last view, so the span runs from its start to the end of the view after it.
+fn frame_end(view: ViewQuery<&ViewTarget, Without<crate::rain::RainCapture>>, timing: Option<ResMut<FrameTiming>>, mut ctx: RenderContext) {
     let Some(mut t) = timing else { return };
     let Some(slot) = t.cur.take() else { return };
     drop(ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {

@@ -8,6 +8,8 @@
 //! Only the falling quads (a prefix of the ids) are drawn: the plugin swaps in the smallest prebuilt prefix mesh that holds them (`rain.draw_levels`).
 //! Roofs: meshes marked [`Shelter`] stop rain, snow and splashes on the top of their bounding box (a world-fixed roof grid).
 //! ponytail: shelter heights come from axis-aligned boxes.
+//! Capture (config `rain.capture`, off by default): a camera above the view camera looks straight down and its depth becomes a height
+//! map (src/rain/capture.rs), so any opaque geometry stops precipitation too. Wetness and snow cover ([`Surfaces`]) still use the box grid.
 //! Surfaces are the host's: this module renders falling precipitation and publishes state ([`RainState`], and [`Surfaces`] for the
 //! wetness and snow at a given (x, z)). It writes to no material of the host's, and ships none. `examples/sky.rs` has a worked
 //! ground material built from that state.
@@ -29,10 +31,15 @@ use bevy::{
 };
 use nephthene_core::{self as w, rain as r};
 
+mod capture;
+pub use capture::RainCapture;
+
 pub struct RainPlugin;
 impl Plugin for RainPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "shaders/rain.wesl");
+        embedded_asset!(app, "shaders/rain_capture.wesl");
+        capture::plugin(app);
         let cfg = &app.world().resource::<Weather>().cfg.rain;
         let force = cfg.force.inspect(|x| assert!((0.0..=1.0).contains(x), "rain.force = {x}: want 0..=1"));
         let enabled = cfg.enabled;
@@ -45,7 +52,8 @@ impl Plugin for RainPlugin {
         // Off: no quads and no rain systems, so nothing runs per frame. RainState stays at rest (intensity 0, wetness 0).
         if enabled {
             app.add_systems(PostStartup, spawn.after(crate::sky::setup))
-                .add_systems(Update, (ground_sync, roofs, state.before(crate::NephtheneSet::Drive), drive).chain().after(crate::NephtheneSet::Tick));
+                .add_systems(Update, (ground_sync, roofs, state.before(crate::NephtheneSet::Drive), drive, capture_cam).chain().after(crate::NephtheneSet::Tick))
+                .add_systems(PostUpdate, capture_skips_rain.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
         }
     }
 }
@@ -99,10 +107,13 @@ struct RainGpu {
     snow_vel: Vec3, kind: f32, flake: f32, flake_alpha: f32, flutter_m: f32, flutter_hz: f32, snow_half: f32,
     s_min: Vec2, s_cell: f32, s_w: u32, s_h: u32,
     drift: Vec3, snow_drift: Vec3,
+    /// Depth capture height map (rain.capture): west edge x, north edge z, span (m), texels per side, 1 = on.
+    c_min: Vec2, c_span: f32, c_px: u32, c_on: u32,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
-struct RainMaterial { #[uniform(0)] gpu: RainGpu, #[texture(1, sample_type = "float", filterable = false)] ground: Handle<Image>, #[texture(2, sample_type = "float", filterable = false)] shelter: Handle<Image> }
+struct RainMaterial { #[uniform(0)] gpu: RainGpu, #[texture(1, sample_type = "float", filterable = false)] ground: Handle<Image>, #[texture(2, sample_type = "float", filterable = false)] shelter: Handle<Image>,
+    #[texture(3, sample_type = "float", filterable = false)] capture: Handle<Image> }
 impl Material for RainMaterial {
     fn vertex_shader() -> ShaderRef { "embedded://nephthene/shaders/rain.wesl".into() }
     fn fragment_shader() -> ShaderRef { "embedded://nephthene/shaders/rain.wesl".into() }
@@ -146,10 +157,12 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
     let tex = images.add(ground_image(&grid));
     let roofs = r::shelter_grid(&[], c.shelter_cell_m, c.shelter_max_cells);
     let roof_tex = images.add(ground_image(&roofs));
+    // The capture's height image replaces this one texel of no roof while rain.capture is on.
+    let cap_tex = images.add(ground_image(&r::HeightGrid { min_x: 0.0, max_z: 0.0, cell_m: 1.0, w: 1, h: 1, y: vec![r::NO_ROOF] }));
     for (mode, n, width, alpha) in [(0, c.max_streaks, c.streak_width_m, c.streak_alpha), (1, c.max_splashes, 0.0, c.splash_alpha)] {
         let gpu = RainGpu { half: c.half_m, height: c.height_m, mode, width, alpha, life: c.splash_life_s, count: n,
             g_min: Vec2::new(grid.min_x, grid.max_z), g_cell: grid.cell_m, g_w: grid.w, g_h: grid.h, ..default() };
-        let m = mats.add(RainMaterial { gpu, ground: tex.clone(), shelter: roof_tex.clone() });
+        let m = mats.add(RainMaterial { gpu, ground: tex.clone(), shelter: roof_tex.clone(), capture: cap_tex.clone() });
         let levels: Vec<(u32, Handle<Mesh>)> = (0..=c.draw_levels).map(|k| n >> k).filter(|&m| m > 0).collect::<std::collections::BTreeSet<_>>().into_iter().rev().map(|m| (m, meshes.add(quads(m)))).collect();
         let mesh = levels.first().map(|l| l.1.clone()).unwrap_or_else(|| meshes.add(quads(n)));
         commands.spawn((Name::new(if mode == 0 { "RainStreaks" } else { "RainSplashes" }), Mesh3d(mesh), MeshMaterial3d(m.clone()),
@@ -240,6 +253,58 @@ fn drive(time: Res<Time>, wx: Res<Weather>, rain: Res<RainState>, roofs: Option<
     }
 }
 
+/// Config rain.capture: keeps one capture camera over the view camera (spawned when on, despawned when off or under `ignore_shelter`,
+/// the test switch that ignores every shelter), active every `capture_every` frames. On those frames its centre snaps to whole texels
+/// (so the map does not swim) and the rain materials take its corner, so the corner always matches the heights just captured.
+fn capture_cam(mut commands: Commands, wx: Res<Weather>, view: Query<&GlobalTransform, With<AtmosphereSettings>>,
+    mut cams: Query<(Entity, &mut Camera, &mut Transform, &RainCapture)>, quads: Query<&RainQuads>, mut mats: ResMut<Assets<RainMaterial>>,
+    mut images: ResMut<Assets<Image>>, mut frame: Local<u32>) {
+    use bevy::{camera::{ImageRenderTarget, RenderTarget, ScalingMode}, core_pipeline::{prepass::DepthPrepass, tonemapping::{DebandDither, Tonemapping}},
+        render::{render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages}, view::Msaa}};
+    let c = &wx.cfg.rain;
+    if !c.capture || c.ignore_shelter {
+        if cams.is_empty() { return; }
+        for (e, ..) in &cams { commands.entity(e).despawn(); }
+        for m in &quads { if let Some(mut mat) = mats.get_mut(&m.0) { mat.gpu.c_on = 0; } }
+        return;
+    }
+    // No view camera (or it lost its atmosphere): stop capturing at a stale position.
+    let Some(eye) = view.iter().next().map(|t| t.translation()) else { for (_, mut cam, ..) in &mut cams { cam.is_active = false; } return };
+    let Ok((_, mut cam, mut t, cap)) = cams.single_mut() else {
+        let px = c.capture_px.max(1);
+        let size = Extent3d { width: px, height: px, depth_or_array_layers: 1 };
+        let mut height = Image::new(size, TextureDimension::D2, r::NO_ROOF.to_le_bytes().repeat((px * px) as usize), TextureFormat::R32Float, RenderAssetUsages::RENDER_WORLD);
+        height.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
+        let mut target = Image::new_uninit(size, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+        target.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
+        let height = images.add(height);
+        for m in &quads { if let Some(mut mat) = mats.get_mut(&m.0) { mat.capture = height.clone(); } }
+        // ponytail: the far plane reaches as far below the view camera as the camera is above it; a knob if hosts need deeper terrain.
+        let proj = OrthographicProjection { near: 0.0, far: 2.0 * c.capture_height_m, scaling_mode: ScalingMode::Fixed { width: c.capture_m, height: c.capture_m }, ..OrthographicProjection::default_3d() };
+        // No AtmosphereSettings: the sky, cloud, fog and ray passes skip this view.
+        commands.spawn((Name::new("RainCapture"), Camera3d::default(), Camera { order: -1, is_active: false, ..default() },
+            RenderTarget::Image(ImageRenderTarget { handle: images.add(target), scale_factor: 1.0 }), Projection::Orthographic(proj),
+            Transform::from_translation(eye + Vec3::Y * c.capture_height_m).looking_to(Vec3::NEG_Y, Vec3::NEG_Z),
+            DepthPrepass, Msaa::Off, Tonemapping::None, DebandDither::Disabled, RainCapture { height, px, span: c.capture_m }));
+        return;
+    };
+    *frame = frame.wrapping_add(1);
+    let due = *frame % c.capture_every.max(1) == 0;
+    if cam.is_active != due { cam.is_active = due; }
+    if !due { return; }
+    let [cx, cz] = r::capture_centre(eye.x, eye.z, cap.span, cap.px);
+    t.translation = Vec3::new(cx, eye.y + c.capture_height_m, cz);
+    let min = Vec2::new(cx - 0.5 * cap.span, cz + 0.5 * cap.span);
+    for m in &quads { if let Some(mut mat) = mats.get_mut(&m.0) { let g = &mut mat.gpu; (g.c_min, g.c_span, g.c_px, g.c_on) = (min, cap.span, cap.px, 1); } }
+}
+
+/// The capture camera draws no rain and no lightning: seen from straight above, every splash quad (and bolt ribbon) grows to its
+/// one-pixel floor (tens of metres from 300 m up over a 128 m span) and fills the capture target, so the capture cost a full frame.
+fn capture_skips_rain(mut cams: Query<&mut bevy::camera::visibility::VisibleEntities, With<RainCapture>>,
+    rain: Query<(), Or<(With<RainQuads>, With<crate::lightning::BoltMesh>)>>) {
+    for mut v in &mut cams { for list in v.entities.values_mut() { list.retain(|e| !rain.contains(*e)); } }
+}
+
 /// Reads the weather's effect on the ground at any (x, z): wetness and snow, as state. Nephthene renders falling precipitation and
 /// nothing else, so a host draws this however it likes — `examples/sky.rs` has a worked ground material. Honours [`Shelter`] roofs
 /// (nothing falls under one) and the climate map's standing ground wetness and snow. Needs no registration, so it works in a host
@@ -304,7 +369,7 @@ mod roof_tests {
         let mut images = Assets::<Image>::default();
         let tex = images.add(ground_image(&r::HeightGrid::flat(0.0)));
         let mut mats = Assets::<RainMaterial>::default();
-        let m = mats.add(RainMaterial { gpu: RainGpu::default(), ground: tex.clone(), shelter: Handle::default() });
+        let m = mats.add(RainMaterial { gpu: RainGpu::default(), ground: tex.clone(), shelter: Handle::default(), capture: Handle::default() });
         world.insert_resource(images);
         world.insert_resource(mats);
         world.insert_resource(Ground(r::HeightGrid::flat(0.0)));

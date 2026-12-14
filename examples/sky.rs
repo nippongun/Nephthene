@@ -15,6 +15,7 @@
 //! ground instead; poses `mtn_west` (west plain, upwind of the default westerly), `mtn_east` (the lee) and `mtn_high` (overview).
 //! `--pose <name>` (interactive): start the flying camera at that pose of examples/poses.json instead of the origin.
 //! `--roof`: a 200 x 200 m slab 4 m up over the origin, marked `Shelter` (precipitation occlusion tests: no rain falls under it).
+//! `--canopy`: the same slab NOT marked `Shelter` (unmarked geometry: only `rain.capture` stops precipitation under it, gate G83).
 //! `--room` / `--room-window`: a closed 6 x 6 x 3.5 m room around the origin with a bright unlit ceiling over dim walls (opaque geometry
 //! next to the sun on screen), the second with a 2 x 1.4 m alpha-blended glass window in the west wall; pose `room_sun` looks west toward the afternoon sun (G41). Add
 //! `--room-lit` for lit concrete instead of the unlit test colours, `--room-tint` for dark tinted glass (G42), `--room-deep` to put the west wall 13 m away (G43).
@@ -152,7 +153,7 @@ fn main() {
     }
     if args.has("--terrain") { app.insert_resource(nephthene::Ground(nephthene::core::fog::test_valley())); }
     if args.has("--mountains") { app.insert_resource(nephthene::Ground(nephthene::core::terrain::mountains())); }
-    if args.has("--roof") { app.insert_resource(Roof); }
+    if args.has("--roof") || args.has("--canopy") { app.insert_resource(Roof { shelter: args.has("--roof") }); }
     if args.has("--room") || args.has("--room-window") { app.insert_resource(Room { window: args.has("--room-window"), lit: args.has("--room-lit"), tint: args.has("--room-tint"), deep: args.has("--room-deep") }); }
     app.add_plugins(NephthenePlugin::new(cfg.clone())).insert_resource(Cfg(cfg)).add_systems(Startup, scene);
     // The host owns its surfaces: this example's material, its shader and the system that fills it from Nephthene's published state.
@@ -168,8 +169,9 @@ fn main() {
 
 #[derive(Resource)]
 struct Cfg(Config);
+/// The `--roof` slab, marked `Shelter` when `shelter` (`--canopy`: unmarked).
 #[derive(Resource)]
-struct Roof;
+struct Roof { shelter: bool }
 /// The G41 room: walls and ceiling, a west window when `window`.
 #[derive(Resource)]
 struct Room { window: bool, lit: bool, tint: bool, deep: bool }
@@ -202,7 +204,7 @@ fn scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
         NephtheneSun, DirectionalLight { illuminance: lux::RAW_SUNLIGHT, shadow_maps_enabled: true, ..default() },
         CascadeShadowConfigBuilder { maximum_distance: 250.0, first_cascade_far_bound: 8.0, ..default() }.build(), Transform::default(),
     ));
-    if roof.is_some() { commands.spawn((Name::new("Roof"), Shelter, Mesh3d(meshes.add(Cuboid::new(200.0, 0.3, 200.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::srgb(0.5, 0.5, 0.5), perceptual_roughness: 0.9, ..default() })), Transform::from_xyz(0.0, 4.15, 0.0))); }
+    if let Some(r) = roof { let mut e = commands.spawn((Name::new("Roof"), Mesh3d(meshes.add(Cuboid::new(200.0, 0.3, 200.0))), MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::srgb(0.5, 0.5, 0.5), perceptual_roughness: 0.9, ..default() })), Transform::from_xyz(0.0, 4.15, 0.0))); if r.shelter { e.insert(Shelter); } }
     if let Some(room) = room {
         // ponytail: test geometry, not a look. Unlit, so the values hold under any exposure: a bright ceiling (HDR 3, above
         // rays.threshold) over dim walls (0.3), a strong edge at the seam next to the sun like a sunlit ceiling indoors. (Uniform bright

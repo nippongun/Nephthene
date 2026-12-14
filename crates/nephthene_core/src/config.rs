@@ -900,6 +900,11 @@ pub struct RainCfg {
     /// Suggested snow look for a host's surface material (Nephthene ships none): albedo, perceptual roughness, and the surface normal's up component over which snow holds
     /// (none below `cover_slope_lo`, full above `cover_slope_hi`).
     pub snow_color: [f32; 3], pub snow_roughness: f32, pub cover_slope_lo: f32, pub cover_slope_hi: f32,
+    /// Depth capture: a camera `capture_height_m` above the view camera looks straight down every `capture_every` frames and its depth
+    /// becomes a height map (`capture_px` texels over a `capture_m` square centred on the view camera) that rain, snow and splashes stop
+    /// on, so any opaque geometry shelters, not only `Shelter` meshes. Off by default: false keeps today's pixels (the box grid only).
+    /// Span, size, interval and height are untuned.
+    pub capture: bool, pub capture_m: f32, pub capture_px: u32, pub capture_every: u32, pub capture_height_m: f32,
 }
 impl Default for RainCfg {
     fn default() -> Self {
@@ -913,6 +918,7 @@ impl Default for RainCfg {
             day_from_deg: -6.0, day_to_deg: 10.0, dim_from: 0.2, dim_to: 0.7, force: None, wet_epsilon: 0.002,
             kind_force: None, snow_fall_mps: 1.0, snow_drift: 1.0, snow_drift_max: 15.0, flake_m: 0.025, flake_alpha: 1.0, flutter_m: 0.25, flutter_hz: 0.4, snow_half_m: 13.3, draw_levels: 6, shelter_cell_m: 0.5, shelter_max_cells: 1 << 20, ignore_shelter: false,
             cover_force: None, cover_up_per_s: 1.0 / 120.0, melt_per_s: 1.0 / 900.0, melt_c: 0.5, snow_color: [0.9, 0.9, 0.93], snow_roughness: 0.7, cover_slope_lo: 0.6, cover_slope_hi: 0.85,
+            capture: false, capture_m: 128.0, capture_px: 512, capture_every: 4, capture_height_m: 300.0,
         }
     }
 }
@@ -1264,6 +1270,17 @@ mod tests {
         assert_eq!((s.clouds.look.sky_cone_m, s.clouds.look.ground_cone_k), (1500.0, 0.5));
         s.clouds.look.sky_cone_m = c.clouds.look.sky_cone_m;
         s.clouds.look.ground_cone_k = c.clouds.look.ground_cone_k;
+        assert_eq!(s, c);
+    }
+    #[test]
+    fn rain_capture_round_trips_and_set_path_changes_only_its_field() {
+        let c = Config::default();
+        assert_eq!(Config::from_json(&c.to_json()).unwrap(), c);
+        assert!(!c.rain.capture, "the depth capture must default off (today's pixels)");
+        let mut s = Config::default();
+        s.set_path("rain.capture", "true").unwrap();
+        assert!(s.rain.capture);
+        s.rain.capture = c.rain.capture;
         assert_eq!(s, c);
     }
 }
