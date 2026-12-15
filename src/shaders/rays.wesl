@@ -3,7 +3,7 @@
 // march step. `march` walks from each pixel toward the sun's screen position through that source, with a weight that decays per step
 // and a Gaussian mask around the sun, at rays.render_scale. `composite` adds the result to the HDR scene (additive blend). Clouds and
 // terrain in front of the sun send no light, so the gaps between them stream. `march` subtracts the source's mean across the ray
-// (rays.local_mean, rays.mean_width), so an even bright sky adds nothing. With rays.sky_source only pixels whose depth is past
+// (rays.local_mean, rays.mean_width) in luminance and keeps the sources' colour, so an even bright sky adds nothing. With rays.sky_source only pixels whose depth is past
 // rays.source_min_m are sources: opaque geometry (a lit wall indoors) sends none. Every constant comes from config `rays` (src/rays.rs).
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
@@ -25,6 +25,8 @@ struct Rays {
     depth_max: f32,
     // rays.cloud_block (1 = a source pixel's light is scaled by 1 - the cloud march's alpha).
     cloud_block: u32,
+    // rays.channel_mean_legacy (1 = the local mean is subtracted per colour channel, the old green and red beams).
+    channel_mean_legacy: u32,
 }
 
 @group(0) @binding(0) var<uniform> r: Rays;
@@ -75,6 +77,9 @@ fn march(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // ponytail: interleaved gradient noise (Jimenez 2014, its published constants) jitters the start so the steps do not band.
     let j = fract(52.9829189 * fract(dot(in.position.xy, vec2(0.06711056, 0.00583715))));
     var acc = vec3(0.0);
+    // The luminance contrast (source luma minus its local mean): the rays' brightness. `acc` only gives their colour, so a source whose
+    // hue differs from its neighbours' (white at the sun, orange along the horizon) adds no coloured residue.
+    var con = 0.0;
     var w = 1.0;
     // Unit vector across the ray (perpendicular to the direction to the sun, in aspect-corrected screen space), back in uv.
     let dsc = (r.sun_uv - in.uv) * vec2(r.aspect, 1.0);
@@ -85,8 +90,10 @@ fn march(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let q = mix(in.uv, r.sun_uv, (f32(k) + j) / f32(n));
         if all(q >= vec2(0.0)) && all(q <= vec2(1.0)) {
             var c = vec3(1.0);
+            var s = 1.0;
             if r.flat_source == 0u {
                 c = textureSampleLevel(src, smp, q, 0.0).rgb;
+                s = luma(c);
                 // Local mean across the ray (taps at +-1 and +-2 mean_width): an even sky cancels, lit gaps next to shadow remain.
                 if r.local_mean == 1u {
                     var m = vec3(0.0);
@@ -94,14 +101,19 @@ fn march(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                         let o = perp * f32(t);
                         m += textureSampleLevel(src, smp, q + o, 0.0).rgb + textureSampleLevel(src, smp, q - o, 0.0).rgb;
                     }
-                    c -= 0.25 * m;
+                    s -= 0.25 * luma(m);
+                    if r.channel_mean_legacy == 1u { c -= 0.25 * m; }
                 }
             }
             let dq = (q - r.sun_uv) * vec2(r.aspect, 1.0);
-            acc += c * exp(-dot(dq, dq) / max(r.radius * r.radius, 1e-6)) * w;
+            let g = exp(-dot(dq, dq) / max(r.radius * r.radius, 1e-6)) * w;
+            acc += c * g;
+            con += s * g;
         }
         w *= r.decay;
     }
+    // Without the local mean con = luma(acc), so this is acc. ponytail: 1e-6 keeps the division finite where no source is on the ray.
+    if r.channel_mean_legacy == 0u { acc *= max(con, 0.0) / max(luma(acc), 1e-6); }
     // ponytail: added light only; shadow streaks would subtract below the atmosphere's light (signed output is the upgrade path).
     return vec4(clamp(acc * (r.strength * r.fade / f32(n)), vec3(0.0), vec3(F16_MAX)), 1.0);
 }

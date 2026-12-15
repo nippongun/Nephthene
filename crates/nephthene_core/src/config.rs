@@ -826,11 +826,16 @@ pub struct Rays {
     /// sky and the thin cloud edges do. false = a cloud pixel sends light by its colour alone (a bright look, e.g. clouds.light_gain 8, then draws
     /// hard saturated bars over the cloud bodies: the red arm of G79). Off by default: it changes the default render.
     pub cloud_block: bool,
+    /// Test switch (red arm of G85): true = subtract `local_mean` per colour channel (the old behaviour). Sources of equal capped luma but
+    /// different hue (a white sun, an orange horizon) then leave a signed per-channel residue that the clamp to added light turns into
+    /// green and red beams over the ground at a low sun. false = the mean is subtracted in luminance and the rays keep their sources' colour.
+    pub channel_mean_legacy: bool,
 }
 impl Default for Rays {
     fn default() -> Self {
         Rays { enabled: true, strength: 12.0, threshold: 0.8, decay: 0.97, radius: 0.35, samples: 64, render_scale: 0.5, edge_fade: 0.2, flat_source: false, source_max: 2.0, source_scale: 0.125,
-               local_mean: true, mean_width: 0.03, sky_source: true, source_min_m: 1000.0, cloud_block: false }
+               local_mean: true, mean_width: 0.03, sky_source: true, source_min_m: 1000.0, cloud_block: false,
+               channel_mean_legacy: false }
     }
 }
 

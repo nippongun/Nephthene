@@ -415,7 +415,8 @@
     "mean_width": 0.03,
     "sky_source": true,
     "source_min_m": 1000.0,
-    "cloud_block": false
+    "cloud_block": false,
+    "channel_mean_legacy": false
   },
   "rain": {
     "enabled": true,
