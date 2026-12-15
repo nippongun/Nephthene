@@ -37,6 +37,8 @@ pub struct RaysGpu {
     pub sky_source: u32, pub depth_max: f32,
     /// rays.cloud_block as 0/1.
     pub cloud_block: u32,
+    /// rays.channel_mean_legacy as 0/1.
+    pub channel_mean_legacy: u32,
 }
 
 /// Main world -> render world, every frame: config rays and the sun's direction (towards the sun, world axes).
@@ -164,7 +166,7 @@ fn prepare(
             local_mean: c.local_mean as u32, mean_width: c.mean_width,
             // Bevy's perspective is infinite reverse Z: depth = near / distance along the view axis, near = clip_from_view[3][2].
             sky_source: c.sky_source as u32, depth_max: view.clip_from_view.w_axis.z / c.source_min_m.max(1e-3),
-            cloud_block: c.cloud_block as u32,
+            cloud_block: c.cloud_block as u32, channel_mean_legacy: c.channel_mean_legacy as u32,
         });
         ubo.write_buffer(&device, &queue);
         commands.entity(e).insert(RaysView { ms, source, march, composite, src_tex, low, ubo, fade });
