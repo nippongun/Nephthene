@@ -397,7 +397,20 @@
     "front_od": 0.3,
     "top_fade_m": 0.0,
     "blur": 0.0,
-    "gust_lean": false
+    "gust_lean": false,
+    "veil_soft": 1.0,
+    "veil_warp": 0.4,
+    "veil_rvar": 0.3,
+    "veil_xz_m": 3000.0,
+    "veil_y_m": 1500.0,
+    "veil_flare": 0.5,
+    "veil_dens_lo": 0.4,
+    "veil_gap": 0.15,
+    "veil_lean": 2.0,
+    "veil_shade": 0.75,
+    "veil_shade_ground": 0.5,
+    "veil_sigma": 0.007,
+    "legacy_cells": false
   },
   "rays": {
     "enabled": true,

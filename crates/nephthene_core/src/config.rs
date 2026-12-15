@@ -771,12 +771,27 @@ pub struct Shafts {
     pub blur: f32,
     /// Test red arm: the shaft lean follows the live (gusting) drop lean instead of the mean wind's shear lean, so the columns swing with every gust.
     pub gust_lean: bool,
+    /// Storm curtain as soft veils on the `cell_m` lattice (core `rain::shaft_veil_mask`): falloff over `veil_soft` of the radius; the query point is displaced by
+    /// `veil_warp` x the spacing and the radius scaled by 1 +- `veil_rvar`/2, both from one low-frequency noise tap (period `veil_xz_m` across, `veil_y_m` along the
+    /// height, drifting with the wind), so the sides wander and fray with height and time; the radius widens by `veil_flare` toward the cloud base; each site's density
+    /// is `veil_dens_lo..1` and overlapping veils merge; gaps keep `veil_gap`; the veils lean `veil_lean` x the shaft lean more than the column. Untuned.
+    /// `cell_jitter + cell_r_hi x (1 + veil_flare) x (1 + veil_rvar / 2)` must stay <= 1.
+    pub veil_soft: f32, pub veil_warp: f32, pub veil_rvar: f32, pub veil_xz_m: f32, pub veil_y_m: f32, pub veil_flare: f32, pub veil_dens_lo: f32, pub veil_gap: f32, pub veil_lean: f32,
+    /// Light a storm veil loses under its own cell's cloud (sun and sky, x the cell's presence above it), `veil_shade` just under the base and `veil_shade_ground` of that
+    /// at the ground: grey veils that darken into the base (a soft, ragged top, not a flat cut) and are lighter at the foot. Untuned.
+    pub veil_shade: f32, pub veil_shade_ground: f32,
+    /// Extinction per metre of a storm veil at density 1 (instead of `sigma`): a cloudburst, about 560 m visibility (3.9 / 0.007), so a veil is translucent at its
+    /// sides and its soft profile stays soft; `sigma` (60 m e-folding) turns any profile opaque within metres of its edge. Untuned.
+    pub veil_sigma: f32,
+    /// Test switch (red arm): the #43 storm columns, hard-edged discs extruded straight up (`shaft_cell_mask`, `cell_soft`, `cell_gap`), which read as flat-topped boxes.
+    pub legacy_cells: bool,
 }
 impl Default for Shafts {
     fn default() -> Self {
         Shafts { sigma: 0.016, near_m: 50.0, fade_m: 250.0, max_m: 14000.0, xz_m: 1100.0, y_m: 6000.0, ground_keep: 0.4, cloud_lo: 0.05, cloud_hi: 0.4,
                  streak_lo: 0.3, streak_hi: 0.7, gap: 0.05, shear_frac: 0.1, slant_tau_s: 20.0, lean_intensity: 0.7, albedo: 0.6, light_od: 0.03, steps: 80.0,
-                 temporal: true, cell_m: 2400.0, cell_fill: 0.65, cell_jitter: 0.3, cell_r_lo: 0.2, cell_r_hi: 0.38, cell_soft: 0.5, cell_gap: 0.04, front_od: 0.3, top_fade_m: 0.0, blur: 0.0, gust_lean: false }
+                 temporal: true, cell_m: 2400.0, cell_fill: 0.65, cell_jitter: 0.3, cell_r_lo: 0.2, cell_r_hi: 0.38, cell_soft: 0.5, cell_gap: 0.04, front_od: 0.3, top_fade_m: 0.0, blur: 0.0, gust_lean: false,
+                 veil_soft: 1.0, veil_warp: 0.4, veil_rvar: 0.3, veil_xz_m: 3000.0, veil_y_m: 1500.0, veil_flare: 0.5, veil_dens_lo: 0.4, veil_gap: 0.15, veil_lean: 2.0, veil_shade: 0.75, veil_shade_ground: 0.5, veil_sigma: 0.007, legacy_cells: false }
     }
 }
 

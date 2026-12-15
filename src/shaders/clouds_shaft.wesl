@@ -30,7 +30,10 @@ struct Shaft {
     temporal: f32,
     cell_m: f32, cell_fill: f32, cell_jitter: f32, cell_r_lo: f32,
     cell_r_hi: f32, cell_soft: f32, cell_gap: f32, front_od: f32,
-    top_fade_m: f32,
+    top_fade_m: f32, veil_soft: f32, veil_warp: f32, veil_rvar: f32,
+    veil_xz_m: f32, veil_y_m: f32, veil_flare: f32, veil_dens_lo: f32,
+    veil_gap: f32, veil_lean: f32, veil_shade: f32, veil_shade_ground: f32,
+    veil_sigma: f32, legacy_cells: f32,
 }
 
 @group(1) @binding(0) var<uniform> u: Clouds;
@@ -95,6 +98,29 @@ fn cell_mask(rel: vec2<f32>, salt: u32) -> f32 {
     return sh.cell_gap + (1.0 - sh.cell_gap) * best;
 }
 
+// nephthene_core::rain::shaft_veil_mask (the default storm curtain): soft veils on the same lattice, the query point displaced by `warp` and the radius
+// scaled by `rvar` (one low-frequency noise tap), widening toward the cloud base (`hf` 1); overlapping veils merge, gaps keep veil_gap.
+fn veil_mask(rel: vec2<f32>, salt: u32, warp: vec2<f32>, rvar: f32, hf: f32) -> f32 {
+    if sh.cell_m <= 0.0 { return 1.0; }
+    let q = rel / sh.cell_m + warp * sh.veil_warp;
+    let base = floor(q - vec2(0.5));
+    let grow = (1.0 + sh.veil_flare * clamp(hf, 0.0, 1.0)) * (1.0 + sh.veil_rvar * rvar);
+    var miss = 1.0;
+    for (var j = 0; j <= 1; j++) {
+        for (var i = 0; i <= 1; i++) {
+            let site = base + vec2<f32>(f32(i), f32(j));
+            let k = ((bitcast<u32>(i32(site.x)) * 73856093u) ^ (bitcast<u32>(i32(site.y)) * 19349663u) ^ salt) * 4u;
+            let fill = pcg(k);
+            if fill > sh.cell_fill { continue; }
+            let centre = site + vec2(0.5) + vec2<f32>(pcg(k + 1u) - 0.5, pcg(k + 2u) - 0.5) * 2.0 * sh.cell_jitter;
+            let r = (sh.cell_r_lo + (sh.cell_r_hi - sh.cell_r_lo) * pcg(k + 3u)) * grow;
+            let dens = sh.veil_dens_lo + (1.0 - sh.veil_dens_lo) * fill / max(sh.cell_fill, 1e-6);
+            miss *= 1.0 - dens * (1.0 - smoothstep(r * (1.0 - sh.veil_soft), r, distance(q, centre)));
+        }
+    }
+    return sh.veil_gap + (1.0 - sh.veil_gap) * (1.0 - miss);
+}
+
 // W4a: marched into half-res buffers before the opaque pass (render.rs), resolved over time (clouds_shaft_resolve.wesl) and drawn by
 // clouds_shaft_comp.wesl, which supplies the per-pixel depth from `t_front` (metres along the ray, 0 = no shaft).
 struct Out {
@@ -143,27 +169,43 @@ fn main(in: FullscreenVertexOutput) -> Out {
         // Rain at the point is what the map says it is here (the ground precip); the cloud that feeds it is upwind at the base.
         var storm = 0.0;
         var storm_cloud = 0.0;
+        // The veils' noise tap (at most one per step, only below a raining cell's base): warp in .gb, radius in .a, centred on 0; drifts with the wind.
+        // The warp also frays the curtain's outer edge (storm_precip and the cell's cloud gate read at the warped point), so its sides wander with height too.
+        var vn = vec3(0.0);
+        var vn_done = false;
+        let veils = sh.legacy_cells <= 0.5;
         if (u.s_couple > 0.5) {
             for (var k = 0u; k < storms.n; k++) {
                 let c = storm_unpack(storms.cells[4u * k], storms.cells[4u * k + 1u], storms.cells[4u * k + 2u], storms.cells[4u * k + 3u]);
-                var sp = storm_precip(u, c, p.xz, p.y);
+                if veils && !vn_done && c.precip > 0.0 && p.y <= c.base {
+                    vn = textureSampleLevel(base_tex, noise_sampler, vec3(xz0.x + u.wind.x, p.y, xz0.y + u.wind.y) / vec3(sh.veil_xz_m, sh.veil_y_m, sh.veil_xz_m), 0.0).gba - vec3(0.5);
+                    vn_done = true;
+                }
+                var sp = storm_precip(u, c, p.xz + vn.xy * sh.veil_warp * sh.cell_m, p.y);
                 if sp > 0.0 {
-                    sp *= cell_mask(xz0 - 0.5 * (c.a + c.b), bitcast<u32>(c.dir_angle));
-                    if sh.top_fade_m > 0.0 { sp *= smoothstep(0.0, sh.top_fade_m, c.base - p.y); }
+                    if sh.legacy_cells > 0.5 {
+                        sp *= cell_mask(xz0 - 0.5 * (c.a + c.b), bitcast<u32>(c.dir_angle));
+                        if sh.top_fade_m > 0.0 { sp *= smoothstep(0.0, sh.top_fade_m, c.base - p.y); }
+                    } else {
+                        sp *= veil_mask(xz0 - sh.slant * sh.veil_lean * (base_y - p.y) - 0.5 * (c.a + c.b), bitcast<u32>(c.dir_angle), vn.xy, vn.z, hf);
+                    }
                     // The cell's own cloud above the column feeds it: no cloud there, no shaft.
-                    storm_cloud = max(storm_cloud, storm_profile(u, c, xz0, c.base + 0.5 * max(min(c.top - c.base, 1000.0), 1.0)));
+                    storm_cloud = max(storm_cloud, storm_profile(u, c, xz0 + vn.xy * sh.veil_warp * sh.cell_m, c.base + 0.5 * max(min(c.top - c.base, 1000.0), 1.0)));
                 }
                 storm = max(storm, sp);
             }
         }
         let precip = max(select(map_at(p.xz).g, u.precip_override, u.precip_override >= 0.0), storm);
         if precip <= sh.precip_lo { continue; }
-        let cloud = select(saturate(density(xz0, base_y + 0.08 * thick, 0.08)), storm_cloud, storm > sh.precip_lo);
+        let in_storm = storm > sh.precip_lo;
+        let cloud = select(saturate(density(xz0, base_y + 0.08 * thick, 0.08)), storm_cloud, in_storm);
         let streak = textureSampleLevel(base_tex, noise_sampler, vec3(xz0.x + u.wind.x, p.y, xz0.y + u.wind.y) / vec3(sh.xz_m, sh.y_m, sh.xz_m), 0.0).r;
         var dens = shaft_density(precip, cloud, streak, hf) * smoothstep(sh.near_m, sh.fade_m, t);
         if sh.top_fade_m > 0.0 { dens *= smoothstep(0.0, sh.top_fade_m, base_y - p.y); }
         if dens <= 0.0 { continue; }
-        let dod = dens * sh.sigma * dt;
+        // A storm veil is translucent (veil_sigma); shafts.sigma would make any soft profile opaque within metres of its edge: a hard silhouette.
+        let sig = select(sh.sigma, sh.veil_sigma, veils && in_storm);
+        let dod = dens * sig * dt;
         if sh.front_od <= 0.0 {
             if t_front < 0.0 { t_front = t; }
         } else if t_front < 0.0 && od + dod >= sh.front_od {
@@ -182,8 +224,10 @@ fn main(in: FullscreenVertexOutput) -> Out {
             let tcl = mix(exp(-od), exp(-0.2 * od), 0.5);
             sun = u.sun_color * atmo_transmittance(R + max(p.y, 0.0), u.sun_dir.y) * tcl * phase(u, cs, 1.0) * u.light_gain;
         }
-        let s = sh.albedo * (sun + sa);
-        let ts = exp(-dens * sh.sigma * dt);
+        var s = sh.albedo * (sun + sa);
+        // A storm veil sits under its own cell, which hides the sun and the sky above it: grey, darkest just under the base, where it meets the base's colour.
+        if veils && in_storm { s *= 1.0 - sh.veil_shade * cloud * mix(sh.veil_shade_ground, 1.0, clamp(hf, 0.0, 1.0)); }
+        let ts = exp(-dod);
         lum += tr * (s - s * ts);
         wsum += tr;
         wt += tr * t;

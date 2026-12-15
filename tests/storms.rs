@@ -1,7 +1,7 @@
 //! Storm rain gates (headless; every shot is the `sky` example in `--shot` mode). Manual: `cargo test --release --test storms --
 //! --ignored --nocapture --test-threads=1`. Metrics print before asserting; every threshold is a budget with a stated reason.
 //! G25 reads the storm's rain at the camera (the `STORMHERE` line); G26 reads the rain shafts under a cell 8 km west (pixels);
-//! G32 counts the saturated white strip on the horizon under distant storm cells (pixels).
+//! G32 counts the saturated white strip on the horizon under distant storm cells (pixels); G86 measures how hard the shafts' sides are (pixels).
 mod common;
 use common::*;
 use image::RgbImage;
@@ -78,6 +78,77 @@ fn g26_rain_shafts_under_a_storm() {
     if score < G26_SHARE { f.push(format!("{score:.4} < {G26_SHARE}: the rain shafts do not change the curtain region")); }
     if noise >= G26_SHARE { f.push(format!("red arm noise {noise:.4} >= {G26_SHARE}: run-to-run noise passes the gate")); }
     finish("G26", f);
+}
+
+/// G86 scene: the G26 cell, pose `storm_west` (looking west 8.5 deg up, 960x540, horizon at row ~322), 14 h, 200 settle frames. The shaft region is
+/// where the shafts change the picture: D = |luma(on) - luma(off)| > G26_LEVELS (4) with off = `clouds.shaft_scale=0`, rows 0..316 (the band above
+/// the ground's edge). Metric: in every row, every run of shaft pixels at least 8 px wide that does not touch the frame has two sides; a side's step
+/// is D three pixels inside the run minus D one pixel outside it (a rise over 4 px). The gate takes the mean step over all sides, in luma levels.
+/// Budget 16 levels: a soft side changes by at most about one visible step (G26's 4 levels) per pixel, which over the 4 px is 16; a hard-edged
+/// column (a disc extruded straight up, seen side-on) reaches most of its contrast against the sky or the base in one or two pixels. Red arm:
+/// `shafts.legacy_cells=true` (the #43 columns that read as flat-topped boxes) must exceed the budget. The share of shaft columns whose top edge
+/// lies on one row (+-1) for 24 or more consecutive columns (a flat cut) is printed, not gated (the cloud deck's own horizon also cuts flat).
+const G86_ROWS: u32 = 316;
+const G86_IN: u32 = 3;
+const G86_BUDGET: f32 = 16.0;
+
+fn g86_shot(label: &str, extra: &[&str]) -> RgbImage {
+    let mut args = vec!["--hour", "14.0", "--settle", "200", "--timeout", "900", "--set", G26_CELL, "--set", "storms.force=\"west\""];
+    for s in extra { args.extend(["--set", *s]); }
+    let (dir, _) = shoot_log(label, "storm_west", &args);
+    read(&dir, "storm_west")
+}
+
+/// (mean side step in levels, number of sides, shaft pixels, flat-top share) of `on` against the shafts-off shot.
+fn g86_sides(on: &RgbImage, off: &RgbImage) -> (f32, usize, usize, f32) {
+    let w = on.width();
+    let d = |x: u32, y: u32| (luma(on.get_pixel(x, y)) - luma(off.get_pixel(x, y))).abs();
+    let s = |x: u32, y: u32| d(x, y) > G26_LEVELS;
+    let (mut sum, mut n, mut px) = (0.0f32, 0usize, 0usize);
+    for y in 0..G86_ROWS {
+        let mut x = 0;
+        while x < w {
+            if !s(x, y) { x += 1; continue; }
+            let x0 = x;
+            while x < w && s(x, y) { x += 1; }
+            px += (x - x0) as usize;
+            if x - x0 < 8 || x0 == 0 || x == w { continue; }
+            sum += d(x0 + G86_IN, y) - d(x0 - 1, y) + d(x - 1 - G86_IN, y) - d(x, y);
+            n += 2;
+        }
+    }
+    let top: Vec<Option<u32>> = (0..w).map(|x| {
+        let hit: Vec<u32> = (0..G86_ROWS).filter(|&y| s(x, y)).collect();
+        if hit.len() >= 10 { Some(hit[0]) } else { None }
+    }).collect();
+    let (mut flat, mut x) = (0usize, 0usize);
+    while x < top.len() {
+        let Some(t0) = top[x] else { x += 1; continue };
+        let (x0, mut lo, mut hi) = (x, t0, t0);
+        while let Some(t) = top.get(x).copied().flatten() {
+            if hi.max(t) - lo.min(t) > 2 { break; }
+            (lo, hi) = (lo.min(t), hi.max(t));
+            x += 1;
+        }
+        if x - x0 >= 24 { flat += x - x0; }
+    }
+    let cols = top.iter().filter(|t| t.is_some()).count();
+    (if n > 0 { sum / n as f32 } else { 0.0 }, n, px, flat as f32 / cols.max(1) as f32)
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g86_storm_shafts_have_soft_sides() {
+    let off = g86_shot("g86_off", &["clouds.shaft_scale=0"]);
+    let (step, n, px, flat) = g86_sides(&g86_shot("g86_on", &[]), &off);
+    let (red, rn, rpx, rflat) = g86_sides(&g86_shot("g86_red", &["shafts.legacy_cells=true"]), &off);
+    println!("G86 mean side step (D 3 px in - 1 px out): on {step:.2} levels over {n} sides ({px} shaft px, flat-top share {flat:.3}), budget < {G86_BUDGET}");
+    println!("G86 red arm (shafts.legacy_cells true): {red:.2} levels over {rn} sides ({rpx} shaft px, flat-top share {rflat:.3}), must be >= {G86_BUDGET}");
+    let mut f = vec![];
+    if n == 0 { f.push("no shaft sides: the storm draws no shafts".to_string()); }
+    if step >= G86_BUDGET { f.push(format!("{step:.2} >= {G86_BUDGET}: the shafts have hard vertical sides (boxes)")); }
+    if red < G86_BUDGET { f.push(format!("red arm {red:.2} < {G86_BUDGET}: the gate does not see the #43 boxes")); }
+    finish("G86", f);
 }
 
 /// G32: no white strip on the horizon under distant storm cells. Scene: the default weather at 17.5 h (the storm in it sits at the
