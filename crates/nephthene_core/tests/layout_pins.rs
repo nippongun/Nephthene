@@ -161,6 +161,11 @@ fn shaft_shader_mirrors_rust() {
         "t_end = clamp((base_y - eye.y) / d.y, 0.0, sh.max_m)",
         "best = max(best, 1.0 - smoothstep(r * (1.0 - sh.cell_soft), r, distance(q, centre)));",
         "sh.cell_gap + (1.0 - sh.cell_gap) * best",
+        "let q = rel / sh.cell_m + warp * sh.veil_warp;",
+        "let grow = (1.0 + sh.veil_flare * clamp(hf, 0.0, 1.0)) * (1.0 + sh.veil_rvar * rvar);",
+        "let dens = sh.veil_dens_lo + (1.0 - sh.veil_dens_lo) * fill / max(sh.cell_fill, 1e-6);",
+        "miss *= 1.0 - dens * (1.0 - smoothstep(r * (1.0 - sh.veil_soft), r, distance(q, centre)));",
+        "return sh.veil_gap + (1.0 - sh.veil_gap) * (1.0 - miss);",
         "let k = ((bitcast<u32>(i32(site.x)) * 73856093u) ^ (bitcast<u32>(i32(site.y)) * 19349663u) ^ salt) * 4u;",
     ] { assert!(SHAFT.contains(line), "clouds_shaft.wesl lost `{line}`"); }
 }

@@ -311,6 +311,38 @@ fn best_disc(sh: &Shafts, q: Vec2, salt: u32, base: Vec2, lo: i32, hi: i32) -> f
     sh.cell_gap + (1.0 - sh.cell_gap) * best
 }
 
+/// Storm curtain mask 0..1 (the default; `legacy_cells` is `shaft_cell_mask`): the same lattice of `cell_m` in the storm's frame, but each site is a soft veil, not a
+/// hard disc. The query point is displaced by `warp` (low-frequency noise, -0.5..0.5 per axis, scaled by `veil_warp` of the spacing), so the sides wander with height and
+/// time; the radius is scaled by `rvar` (noise, -0.5..0.5, by `veil_rvar`) and widens by `veil_flare` toward the cloud base (`hf` 1); the falloff runs over `veil_soft` of
+/// the radius; each site has its own density (`veil_dens_lo..1`) and overlapping veils merge (1 - product of the misses). Gaps keep `veil_gap`. Mirrored by clouds_shaft.wesl `veil_mask`,
+/// which also reads the storm's curtain and cloud gate at the warped point, so the curtain's outer sides fray too.
+pub fn shaft_veil_mask(sh: &Shafts, rel: Vec2, salt: u32, warp: Vec2, rvar: f32, hf: f32) -> f32 {
+    if sh.cell_m <= 0.0 { return 1.0; }
+    let q = rel / sh.cell_m + warp * sh.veil_warp;
+    veil_sites(sh, q, salt, rvar, hf, (q - Vec2::splat(0.5)).floor(), 0, 1)
+}
+
+/// The largest radius a veil reaches (lattice units): `cell_r_hi` widened by the flare and the noise. `cell_jitter` + this must stay <= 1 for the 2 x 2 lookup.
+pub fn veil_r_max(sh: &Shafts) -> f32 { sh.cell_r_hi * (1.0 + sh.veil_flare) * (1.0 + 0.5 * sh.veil_rvar) }
+
+fn veil_sites(sh: &Shafts, q: Vec2, salt: u32, rvar: f32, hf: f32, base: Vec2, lo: i32, hi: i32) -> f32 {
+    let grow = (1.0 + sh.veil_flare * hf.clamp(0.0, 1.0)) * (1.0 + sh.veil_rvar * rvar);
+    let mut miss = 1.0f32;
+    for j in lo..=hi {
+        for i in lo..=hi {
+            let site = base + Vec2::new(i as f32, j as f32);
+            let k = ((site.x as i32 as u32).wrapping_mul(73856093) ^ (site.y as i32 as u32).wrapping_mul(19349663) ^ salt).wrapping_mul(4);
+            let fill = pcg_unit(k);
+            if fill > sh.cell_fill { continue; }
+            let centre = site + Vec2::splat(0.5) + Vec2::new(pcg_unit(k.wrapping_add(1)) - 0.5, pcg_unit(k.wrapping_add(2)) - 0.5) * 2.0 * sh.cell_jitter;
+            let r = (sh.cell_r_lo + (sh.cell_r_hi - sh.cell_r_lo) * pcg_unit(k.wrapping_add(3))) * grow;
+            let dens = sh.veil_dens_lo + (1.0 - sh.veil_dens_lo) * fill / sh.cell_fill.max(1e-6);
+            miss *= 1.0 - dens * (1.0 - smoothstep(r * (1.0 - sh.veil_soft), r, q.distance(centre)));
+        }
+    }
+    sh.veil_gap + (1.0 - sh.veil_gap) * (1.0 - miss)
+}
+
 /// Shaft density 0..1 at height fraction `hf` (0 ground, 1 cloud base): `precip` is the map's rain at the point itself, `cloud` the presence of
 /// the cloud at the column's origin (`column_origin`, upwind at the base) and uniform-0..1 `streak` noise.
 pub fn shaft_density(r: &RainCfg, sh: &Shafts, precip: f32, cloud: f32, streak: f32, hf: f32) -> f32 {
@@ -743,6 +775,42 @@ mod tests {
         let step = 1.0;
         let worst = (0..4000).map(|i| { let p = Vec2::new(i as f32 * 3.7 - 7000.0, i as f32 * 1.3); (shaft_cell_mask(&sh, p, 3) - shaft_cell_mask(&sh, p + Vec2::X * step, 3)).abs() }).fold(0.0, f32::max);
         assert!(worst < 0.05, "a metre moves the mask by {worst}");
+    }
+    /// The default veils: soft sides (a metre moves the mask far less than the legacy disc edge), lighter gaps that are not empty, wider at the base than at the ground.
+    #[test]
+    fn storm_veils_are_soft_wide_at_the_top_and_never_empty() {
+        let sh = sh();
+        let grad = |f: &dyn Fn(Vec2) -> f32| (0..4000).map(|i| { let p = Vec2::new(i as f32 * 3.7 - 7000.0, i as f32 * 1.3); (f(p) - f(p + Vec2::X)).abs() }).fold(0.0, f32::max);
+        let (soft, hard) = (grad(&|p| shaft_veil_mask(&sh, p, 3, Vec2::ZERO, 0.0, 0.5)), grad(&|p| shaft_cell_mask(&sh, p, 3)));
+        assert!(soft < 0.5 * hard, "veil edge {soft} per metre vs legacy disc {hard}");
+        let cover = |hf: f32| {
+            let (mut lo, mut sum) = (1.0f32, 0.0f32);
+            for i in 0..100 { for j in 0..100 {
+                let m = shaft_veil_mask(&sh, Vec2::new(i as f32, j as f32) * (10.0 * sh.cell_m / 100.0), 7, Vec2::ZERO, 0.0, hf);
+                lo = lo.min(m); sum += m;
+            } }
+            (lo, sum / 1e4)
+        };
+        let ((lo0, ground), (_, top)) = (cover(0.0), cover(1.0));
+        assert!(lo0 >= sh.veil_gap - 1e-4 && sh.veil_gap > 0.0, "gaps keep veil_gap: {lo0}");
+        assert!(top > ground, "wider at the cloud base: {top} vs {ground}");
+        let moved = (0..2000).filter(|&i| { let p = Vec2::new(i as f32 * 17.0, i as f32 * 5.0); (shaft_veil_mask(&sh, p, 3, Vec2::new(0.4, -0.3), 0.0, 0.5) - shaft_veil_mask(&sh, p, 3, Vec2::ZERO, 0.0, 0.5)).abs() > 0.05 }).count();
+        assert!(moved > 200, "the noise moves the sides: {moved} of 2000 points");
+        let p = Vec2::new(900.0, 1300.0);
+        assert_eq!(shaft_veil_mask(&Shafts { cell_m: 0.0, ..sh.clone() }, p, 7, Vec2::ZERO, 0.0, 0.5), 1.0, "cell_m 0: one curtain");
+    }
+    #[test]
+    fn the_two_by_two_sites_hold_every_veil_that_reaches_a_point() {
+        let sh = sh();
+        assert!(sh.cell_jitter + veil_r_max(&sh) <= 1.0, "the 2 x 2 block needs jitter + widest veil <= 1");
+        for n in 0..3000 {
+            let rel = Vec2::new((n as f32 * 97.31).sin() * 30000.0, (n as f32 * 41.7).cos() * 30000.0);
+            let (rv, hf) = (((n % 7) as f32 / 6.0) - 0.5, (n % 5) as f32 / 4.0);
+            let q = rel / sh.cell_m;
+            let a = shaft_veil_mask(&sh, rel, 11, Vec2::ZERO, rv, hf);
+            let b = veil_sites(&sh, q, 11, rv, hf, q.floor(), -3, 3);
+            assert!((a - b).abs() < 1e-5, "at {rel:?}: {a} vs {b}");
+        }
     }
     #[test]
     fn the_two_by_two_sites_hold_every_disc_that_reaches_a_point() {
