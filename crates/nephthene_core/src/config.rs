@@ -562,9 +562,13 @@ pub struct FarLod {
     pub samples: u32,
     /// The far steps keep the detail erosion (false: base shape only, cheaper, softer far edges).
     pub detail: bool,
+    /// The far steps begin only where the ray is above the terrain grid's highest point (rays that stay below it never take them). The march
+    /// tests the terrain only at its samples, so a long step jumped over a ridge: cloud behind the ridge was drawn over it, cut into 8 px
+    /// blocks by the composite's per-texel depth (docs/bugs.md 2026-11-22). false = the old start (test red arm, G87).
+    pub past_terrain: bool,
 }
 impl Default for FarLod {
-    fn default() -> Self { FarLod { enabled: false, start_m: 10000.0, samples: 8, detail: false } }
+    fn default() -> Self { FarLod { enabled: false, start_m: 10000.0, samples: 8, detail: false, past_terrain: true } }
 }
 
 /// How the cloud field is organised. A real sky is not one noise at one size: cloud types mix (small flat cumulus beside taller ones),
