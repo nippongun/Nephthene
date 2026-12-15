@@ -7,7 +7,7 @@ Weather library for Bevy 0.20 (Rust 2024). Layout: `crates/nephthene_core` (pure
 - Shot: `cargo run --release --example sky -- --shot <pose> --out <dir> [--set a.b=json]`; poses in `examples/poses.json`.
 
 ## Rules
-1. **Headless only.** Never open a window. Shots and gates render to an image; the example refuses a window under `CLAUDECODE=1`.
+1. **Headless only.** Never open a window. Shots and gates render to an image; the example refuses a window under `CLAUDECODE=1` or `PI_CODING_AGENT=true`.
 2. **No magic values.** Every tunable lives in `Config` (`config.rs`), reaches shaders as a uniform, and defaults to a value labelled untuned. Do not tune look or feel values; add a knob, keep the old value as the default. A literal left in code or a shader needs a `ponytail:` comment saying why and the upgrade path.
 3. **Rust uniform structs and WGSL structs must match field for field** (`tests` in `crates/nephthene_core/tests/layout_pins.rs` pin them). Change both sides together.
 4. **Every gate needs a red arm** (a config switch that reproduces the bug). A gate that cannot fail is not a gate. Thresholds are budgets with a stated reason, never fitted just above a measurement.
