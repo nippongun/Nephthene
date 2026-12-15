@@ -198,6 +198,8 @@ pub struct HeightGrid { pub min_x: f32, pub max_z: f32, pub cell_m: f32, pub w: 
 impl HeightGrid {
     /// One cell, huge: the same height everywhere.
     pub fn flat(y: f32) -> Self { Self { min_x: -5.0e5, max_z: 5.0e5, cell_m: 1.0e6, w: 1, h: 1, y: vec![y] } }
+    /// The highest height in the grid (the bilinear surface never rises above it).
+    pub fn highest(&self) -> f32 { self.y.iter().copied().fold(f32::MIN, f32::max) }
 }
 impl Ground for HeightGrid {
     fn height(&self, x: f32, z: f32) -> f32 {

@@ -418,3 +418,57 @@ fn g39_clouds_meet_a_ridge_without_steps() {
     if red <= G39_BUDGET { f.push(format!("red arm {red:.2} <= {G39_BUDGET}: the gate does not see the blocks")); }
     finish("G39", f);
 }
+
+/// G87: the far LOD's clouds meet a ridge without 8 px blocks. Scene: `--mountains`, pose `mtn_east` (960x540), preset `fair_cumulus`
+/// (far_lod on) at 16 h, 200 settle frames. Cloud at ~15 km stands in front of and behind the ridges, past far_lod.start_m: its long steps
+/// tested the terrain only at their samples, so a step jumped over a ridge and the cloud behind it was drawn over the mountain, cut into
+/// 8 x 8 px blocks by the composite's per-texel depth (one jittered sample of the block, kilometres apart frame to frame).
+/// Metric, x 0..480, rows 200..300 (the ridge band, left half): a step (> 20 levels) that runs straight for 4 px (along a column for a
+/// horizontal step, along a row for a vertical one) is counted by its coordinate mod 8; the score is phase 0 (a texel boundary) over the
+/// mean of the other seven. Natural edges spread over all phases (sky-only clouds, over_terrain off, read ~0.9); block sides stand on
+/// phase 0. Budget 2.0: twice the even share, as G39. Red arm: `clouds.far_lod.past_terrain=false` (the old far start) must exceed it.
+const G87_BUDGET: f32 = 2.0;
+/// mtn_high arm: on may score at most this times the far-LOD-off reference (reason at the arm).
+const G87_HIGH: f32 = 1.5;
+
+/// Block score on `pose` over rows `rows` and columns 1..`x_end` (see G87_BUDGET).
+fn g87_block_steps(label: &str, extra: &[&str]) -> f32 { g87_block_steps_at(label, "mtn_east", 200..300, 480, extra) }
+fn g87_block_steps_at(label: &str, pose: &str, rows: std::ops::Range<u32>, x_end: u32, extra: &[&str]) -> f32 {
+    let mut args = vec!["--mountains", "--preset", "fair_cumulus", "--hour", "16", "--size", "960x540", "--settle", "200"];
+    for s in extra { args.extend(["--set", *s]); }
+    let im: RgbImage = still(label, pose, &args);
+    assert_eq!((im.width(), im.height()), (960, 540), "{label}: G87 rows assume 960x540");
+    let l = |x: u32, y: u32| luma(im.get_pixel(x, y));
+    let hx = |x: u32, y: u32| (l(x, y) - l(x - 1, y)).abs() > 20.0;
+    let vy = |x: u32, y: u32| (l(x, y) - l(x, y - 1)).abs() > 20.0;
+    let mut phase = [0usize; 8];
+    for y in rows.clone() { for x in 1..x_end {
+        if y + 4 <= rows.end && (0..4).all(|k| hx(x, y + k)) { phase[(x % 8) as usize] += 1; }
+        if x + 4 <= x_end && (0..4).all(|k| vy(x + k, y)) { phase[(y % 8) as usize] += 1; }
+    } }
+    println!("{label}: straight steps by coordinate mod 8 {phase:?}");
+    phase[0] as f32 / ((phase.iter().sum::<usize>() - phase[0]) as f32 / 7.0).max(1.0)
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g87_far_lod_meets_a_ridge_without_blocks() {
+    let on = g87_block_steps("g87_on", &[]);
+    let red = g87_block_steps("g87_red", &["clouds.far_lod.past_terrain=false"]);
+    println!("G87 block score: on {on:.2}, red arm (far_lod.past_terrain false) {red:.2}, budget <= {G87_BUDGET}");
+    let mut f = vec![];
+    if on > G87_BUDGET { f.push(format!("score {on:.2} > {G87_BUDGET}: far cloud drawn over the ridge in 8 px blocks")); }
+    if red <= G87_BUDGET { f.push(format!("red arm {red:.2} <= {G87_BUDGET}: the gate does not see the blocks")); }
+    // From above the peaks (mtn_high, camera at 4.5 km inside the layer): rays come down below the peaks inside the march. The far-LOD-off
+    // render is the reference there (no long steps, nothing to jump a ridge); on may score at most G87_HIGH x it. Reason: the fix should give
+    // the far-LOD-off silhouette, and half again over its score is the least that still reads as the same edge (the red arm read 1.66 against
+    // 0.61, about 2.7 x, in the verifier's run).
+    let rows = 185..300;
+    let h_ref = g87_block_steps_at("g87_high_ref", "mtn_high", rows.clone(), 960, &["clouds.far_lod.enabled=false"]);
+    let h_on = g87_block_steps_at("g87_high_on", "mtn_high", rows.clone(), 960, &[]);
+    let h_red = g87_block_steps_at("g87_high_red", "mtn_high", rows, 960, &["clouds.far_lod.past_terrain=false"]);
+    println!("G87 from above the peaks (mtn_high): on {h_on:.2}, reference (far LOD off) {h_ref:.2}, red arm {h_red:.2}, budget <= {G87_HIGH} x reference = {:.2}", G87_HIGH * h_ref);
+    if h_on > G87_HIGH * h_ref { f.push(format!("mtn_high: {h_on:.2} > {:.2}: blocks from above the peaks", G87_HIGH * h_ref)); }
+    if h_red <= G87_HIGH * h_ref { f.push(format!("mtn_high red arm {h_red:.2} <= {:.2}: the arm does not see the blocks", G87_HIGH * h_ref)); }
+    finish("G87", f);
+}

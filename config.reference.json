@@ -287,7 +287,8 @@
       "enabled": false,
       "start_m": 10000.0,
       "samples": 8,
-      "detail": false
+      "detail": false,
+      "past_terrain": true
     },
     "formation": {
       "type_var": 0.0,

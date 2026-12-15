@@ -91,6 +91,8 @@ pub struct CloudGpu {
     pub depth_nearest: u32,
     /// clouds.far_lod: on (1) / off (0), start distance (m), long steps across the far part. See clouds_march.wesl.
     pub far_on: f32, pub far_m: f32, pub far_samples: f32, pub far_detail: f32,
+    /// clouds.far_lod.past_terrain (1 = the far steps begin only above the terrain grid's highest point g_top, m; 0 = test red arm).
+    pub far_terrain: f32, pub g_top: f32,
     /// clouds.skip_empty (1 = the density lookup returns early once it is known to be zero; 0 = every tap, test red arm). See clouds_common.wesl `density2_at`.
     pub skip_empty: u32,
     /// clouds.formation: cloud type variation, cloud streets (strength, row spacing m, stretch along the wind, wobble in row spacings,

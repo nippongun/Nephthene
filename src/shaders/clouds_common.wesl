@@ -112,6 +112,9 @@ struct Clouds {
     far_samples: f32,
     // 1 = the far steps keep the detail erosion, 0 = base shape only.
     far_detail: f32,
+    // clouds.far_lod.past_terrain: 1 = the far steps begin only where the ray is above g_top, the terrain grid's highest point (m); 0 = test switch.
+    far_terrain: f32,
+    g_top: f32,
     // clouds.skip_empty: 1 = density2_at returns early once the density is known to be zero, 0 = every tap (test switch).
     skip_empty: u32,
     // Formation (config clouds.formation): cloud type varies by +- type_var with the coverage-variation noise; cloud streets: strength,

@@ -72,7 +72,7 @@ fn spawn_params(sun: Query<Entity, With<NephtheneSun>>, mut commands: Commands, 
         s_curtain_full: cfg.storms.fx.curtain_full, s_couple: cfg.storms.couple as u32 as f32,
         air_guard: c.air_guard as u32, noise_mips: c.noise.mips as u32,
         storm_step_opacity: c.storm_step_opacity as u32, depth_nearest: c.depth_nearest as u32, skip_empty: c.skip_empty as u32, column_cover: c.column_cover as u32, light_mean_erode: c.light_mean_erode as u32,
-        over_terrain: c.over_terrain as u32, g_min: Vec2::new(grid.min_x, grid.max_z), g_cell: grid.cell_m, g_w: grid.w, g_h: grid.h,
+        over_terrain: c.over_terrain as u32, g_min: Vec2::new(grid.min_x, grid.max_z), g_cell: grid.cell_m, g_w: grid.w, g_h: grid.h, g_top: grid.highest(),
         ..default()
     };
     // Cloud shadows: an R8 image the cloud_shadow pass draws, projected by Bevy's directional light cookie.
@@ -232,7 +232,7 @@ pub(crate) fn drive(
     // ponytail: sky_cone_taps is clamped to 1..=4 only as a loop-bound guard for the cone's 4 fixed tap distances, not a look value. Upgrade: if the distances come from a uniform array, drop this clamp.
     (m.gpu.sky_cone_m, m.gpu.sky_cone_taps, m.gpu.sky_cone_k, m.gpu.ground_cone_k) = (lk.sky_cone_m, lk.sky_cone_taps.clamp(1, 4), lk.sky_cone_k, lk.ground_cone_k);
     let f = &wx.cfg.clouds.far_lod;
-    (m.gpu.far_on, m.gpu.far_m, m.gpu.far_samples, m.gpu.far_detail) = (f.enabled as u32 as f32, f.start_m, f.samples.max(1) as f32, f.detail as u32 as f32);
+    (m.gpu.far_on, m.gpu.far_m, m.gpu.far_samples, m.gpu.far_detail, m.gpu.far_terrain) = (f.enabled as u32 as f32, f.start_m, f.samples.max(1) as f32, f.detail as u32 as f32, f.past_terrain as u32 as f32);
     let p = &wx.cfg.clouds.poster;
     (m.gpu.poster, m.gpu.poster_edge, m.gpu.poster_aa_px, m.gpu.poster_lit_blur) = (p.enabled as u32, p.edge, p.aa_px, p.lit_blur);
 }

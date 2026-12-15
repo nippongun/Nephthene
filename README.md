@@ -189,7 +189,7 @@ All of these are headless. Run each with `cargo test --release --test <suite> --
 | `storms` | G25-G26, G32: a storm overhead rains on the camera, rain shafts under a storm, no strip under distant storms |
 | `snow`, `snow_cover` | G27, G29: flakes in cold air, snow on the ground |
 | `cookie` | G38: the cloud shadow moves every frame and has soft edges |
-| `far_lod`, `edge_lod` | G40, G33: the LODs change little and only where they should (build the example first) |
+| `far_lod`, `edge_lod` | G40, G33: the LODs change little and only where they should; G87 (tests/clouds.rs): far_lod clouds meet a ridge without 8 px blocks (build the example first) |
 | `formation`, `skip_empty`, `coverage` | G44, G46-G47, G51-G52, G73-G75: cloud streets, ambient occlusion, the early return changes no pixel, coverage seen from below, cover cycle, column taper |
 | `look` | G48-G50, G53-G58, G60-G64, G67-G72, G76: look knobs, silver lining, dark undersides, ripple bands, opaque sun disc, neutral bases, mips, high layer, far shadows |
 | `look_ref` | G77, G78, G80, G82: light-march detail, billows at their own scale, ground albedo on cloud undersides, visibility cones |

@@ -333,8 +333,21 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
         let n = max(floor(f32(u.steps) * mix(u.horizon_step_boost, 1.0, smoothstep(0.0, u.horizon_step_y, d.y)) * mix(1.0, u.edge_step_scale, ks)), 1.0);
         // Distant LOD (clouds.far_lod): up to tn the march is unchanged (same step length: a ray that ends before tn matches the full march); the
         // steps past tn are replaced by far_samples long steps (with detail erosion only if far_detail). Off or unclipped: tn = t1, the full march.
-        let far = u.far_on > 0.5 && t1 > max(u.far_m, t0);
-        let tn = select(t1, max(u.far_m, t0), far);
+        // With far_terrain the long steps begin only once the ray is above the terrain's highest point (never for a ray that stays below it, or
+        // that comes down below it from above):
+        // the terrain is tested at the samples only, so a long step jumped over a ridge and drew the cloud behind it over the ridge.
+        let y0 = view.world_position.y;
+        // From above the peaks, a ray that comes down below them inside the march takes no long steps either (it could jump a ridge on the way down).
+        // ponytail: flat-world altitude along the ray (y0 + d.y t); the planet's curvature lifts a ray by a few hundred m over 60 km, which only
+        // makes this test keep far steps a little longer on grazing rays. Upgrade: test the altitude on the sphere if a host scene shows it.
+        var t_clear = 0.0;
+        if u.far_terrain > 0.5 && u.over_terrain != 0u {
+            if y0 < u.g_top { t_clear = select(1e30, (u.g_top - y0) / d.y, d.y > 0.0); }
+            else if d.y < 0.0 && (y0 - u.g_top) / -d.y < t1 { t_clear = 1e30; }
+        }
+        let far_m = max(u.far_m, t_clear);
+        let far = u.far_on > 0.5 && t1 > max(far_m, t0);
+        let tn = select(t1, max(far_m, t0), far);
         let dt_far = (t1 - tn) / u.far_samples;
         // Whole shell past the start: long steps from the beginning. Only when far: a ray with no shell (t1 <= t0, storm only) keeps the
         // old (t1 - t0) / n (far off once gave those rays dt 0, which broke G32's red arm).
