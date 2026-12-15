@@ -145,8 +145,10 @@ fn main() {
     let off = without(&args);
     if args.has("--print-config") { println!("{}", cfg.to_json()); return; }
     let start = args.get("--pose").map(|n| pose(&n));
-    if shot.is_none() && std::env::var("CLAUDECODE").as_deref() == Ok("1") && std::env::var("NEPHTHENE_ALLOW_WINDOW").is_err() {
-        eprintln!("refusing to open a window under an agent (CLAUDECODE=1); use --shot, or set NEPHTHENE_ALLOW_WINDOW=1");
+    // Agents never open a window (AGENTS.md rule 1): Claude Code sets CLAUDECODE=1, pi sets PI_CODING_AGENT=true.
+    let agent = std::env::var("CLAUDECODE").as_deref() == Ok("1") || std::env::var("PI_CODING_AGENT").as_deref() == Ok("true");
+    if shot.is_none() && agent && std::env::var("NEPHTHENE_ALLOW_WINDOW").is_err() {
+        eprintln!("refusing to open a window under an agent (CLAUDECODE=1 or PI_CODING_AGENT=true); use --shot, or set NEPHTHENE_ALLOW_WINDOW=1");
         std::process::exit(5);
     }
     let headless = shot.is_some();
