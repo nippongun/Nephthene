@@ -67,6 +67,55 @@ Nephthene draws the weather and publishes its state. It writes to none of your m
 
 Insert `Ground(HeightGrid)` for rain and fog that follow the terrain, and mark roof meshes `Shelter`. Order your systems against `NephtheneSet::{Tick, Drive}`.
 
+## Take only what you need
+
+Every part is a module. A module you leave out is never built: no systems, no render passes, no textures. The sky (clock, sun,
+moon, stars, exposure, the `Weather` resource) is always there.
+
+```rust
+use nephthene::{Config, Module, NephthenePlugin};
+
+// Everything.
+app.add_plugins(NephthenePlugin::default());
+
+// A sky with clouds and nothing else.
+app.add_plugins(NephthenePlugin::default().only(&[Module::Clouds]));
+
+// Everything but the ground fog and the god rays.
+app.add_plugins(NephthenePlugin::default().without(Module::GroundFog).without(Module::Rays));
+
+// A ready-made look.
+app.add_plugins(NephthenePlugin::new(Config::preset("fair_cumulus").unwrap()));
+```
+
+| module | draws | publishes |
+|---|---|---|
+| *(sky, always)* | sun, moon, stars, exposure through Bevy's `Atmosphere` | `Weather` (hour, wind, coverage, air) |
+| `Clouds` | volumetric clouds, cloud shadows, the high cirrus layer, rain shafts under raining cloud | `CloudParams` |
+| `Rain` | rain and snow streaks, splashes, wet and snowy ground | `RainState`, `Surfaces` |
+| `Storms` | storm cells with rain shafts (`Lightning` needs it) | `Storms` |
+| `Lightning` | channels and flashes | `Flashes`, `LightningStrike`, `Thunder` (read these messages only when you build `Lightning`) |
+| `GroundFog` | terrain-following radiation fog | `FogState` |
+| `Rays` | screen-space god rays | |
+| `Orographic` | rain and cloud from wind over terrain | `Orographic` |
+| `Panel` | the live weather panel (feature `panel`) | |
+
+Read a module's resources as `Option<Res<..>>` if your app may run without it. Per-module GPU costs are not measured yet (docs/bugs.md).
+
+### Presets
+
+`Config::preset(name)` returns the default config with a look merged over it; `nephthene::core::presets::PRESETS` lists them.
+Presets are plain partial JSON (in [`crates/nephthene_core/presets/`](crates/nephthene_core/presets/)), so a preset is also a
+starting point for your own file.
+
+| preset | look |
+|---|---|
+| `fair_cumulus` | separate fair-weather cumulus, warm light, deep blue sky (afternoon; try hour 17) |
+| `fair_cumulus_dusk` | the same field at sunset: orange clouds, horizon glow (try hour 18.85) |
+
+Try one without writing code: `cargo run --release --example sky -- --preset fair_cumulus --hour 17`, and leave modules out with
+`--without ground_fog,rays`.
+
 ## Try it
 
 ```sh
@@ -105,7 +154,7 @@ No look value is hard-coded in a shader. Each one is a uniform fed from `Config`
 | `air` | temperature field, dew point, humidity, lapse rates, freezing level, snow line, precipitation type. See [`docs/air.md`](docs/air.md) |
 | `climate` | a climate map fixed to the world (temperature, humidity, ground snow, wetness). See [`docs/climate.md`](docs/climate.md) |
 | `orographic` | rain and cloud from wind over terrain (CPU, off by default). See [`docs/orographic.md`](docs/orographic.md) |
-| `clouds` (+ `look`, `noise`, `formation`, `edge_lod`, `far_lod`, `poster`, `layer_cycle`, `high`) | layer heights (by season and hour with `layer_cycle`), march, light, render scale, shadow cookies (near and far), towers, LODs, look knobs (`ms_*`, `edge_gain`, `base_erode`, `billow_tile_m`, `phase_*`, ...), the high cirrus / altocumulus layer, poster silhouettes. Example looks: [`examples/presets/`](examples/presets/) |
+| `clouds` (+ `look`, `noise`, `formation`, `edge_lod`, `far_lod`, `poster`, `layer_cycle`, `high`) | layer heights (by season and hour with `layer_cycle`), march, light, render scale, shadow cookies (near and far), towers, LODs, look knobs (`ms_*`, `edge_gain`, `base_erode`, `billow_tile_m`, `phase_*`, ...), the high cirrus / altocumulus layer, poster silhouettes. Example looks: [`crates/nephthene_core/presets/`](crates/nephthene_core/presets/) |
 | `resolve` | temporal resolve: reject gain, jitter, upsampling |
 | `shafts`, `rays` | rain shafts, screen-space god rays |
 | `ground_fog` | formation, burn-off, valley pooling, mist, optics, bake and march. See [`docs/fog.md`](docs/fog.md) |
