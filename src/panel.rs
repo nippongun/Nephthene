@@ -129,7 +129,7 @@ fn knob_rows(cm: &mut Commands, body: Entity, list: &[Knob], key: &str, section_
     }
 }
 
-fn spawn(mut commands: Commands, wx: Res<Weather>, dash: Res<Panel>, knobs: Res<Knobs>, mut images: ResMut<Assets<Image>>) {
+fn spawn(mut commands: Commands, wx: Res<Weather>, dash: Res<Panel>, knobs: Res<Knobs>, mut images: ResMut<Assets<Image>>, fog: Option<Res<crate::fog::FogState>>, storms: Option<Res<crate::storms::Storms>>) {
     let (mut titles, expand) = (Vec::new(), wx.cfg.sim.panel_expand.clone());
     let map = &wx.map;
     let mut img = Image::new(Extent3d { width: map.width, height: map.height, depth_or_array_layers: 1 }, TextureDimension::D2,
@@ -190,37 +190,42 @@ fn spawn(mut commands: Commands, wx: Res<Weather>, dash: Res<Panel>, knobs: Res<
     button(cm, r, Wid::Reset, "Reset all", None);
     for key in k::sections(&knobs.list) { if key != "rays" { continue; } let i = titles.len(); let s = section(cm, root, &mut titles, &expand, k::title(&key), expand.contains(&key)); knob_rows(cm, s, &knobs.list, &key, i); }
     // fog: the switch, the amount (model or forced), and the knobs that shape the pool and its top
-    let s = section(cm, root, &mut titles, &expand, "Fog", false);
-    let r = row(cm, s);
-    lbl(cm, r, "Ground fog");
-    toggle(cm, r, Wid::FogOn);
-    let r = row(cm, s);
-    lbl(cm, r, "Amount");
-    select(cm, r, Wid::FogMode, &["model", "force"], wx.cfg.ground_fog.force.is_some() as usize);
-    let r = row(cm, s);
-    slider(cm, r, Wid::FogAmount, 0.0, 1.0);
-    let r = row(cm, s);
-    lbl(cm, r, "Burn-off per hour");
-    slider(cm, r, Wid::FogBurn, 0.0, 3.0);
-    let r = row(cm, s);
-    lbl(cm, r, "Pool depth (m)");
-    slider(cm, r, Wid::FogDepth, 20.0, 400.0);
-    let r = row(cm, s);
-    lbl(cm, r, "Visibility (m)");
-    slider(cm, r, Wid::FogVis, 30.0, 1000.0);
-    let r = row(cm, s);
-    lbl(cm, r, "Wisps (m)");
-    slider(cm, r, Wid::FogWisp, 0.0, 120.0);
-    cm.spawn_scene(label_dim(String::new())).insert((Txt::Fog, ChildOf(s)));
+    // The Fog and Storms sections exist only while their modules are built.
+    if fog.is_some() {
+        let s = section(cm, root, &mut titles, &expand, "Fog", false);
+        let r = row(cm, s);
+        lbl(cm, r, "Ground fog");
+        toggle(cm, r, Wid::FogOn);
+        let r = row(cm, s);
+        lbl(cm, r, "Amount");
+        select(cm, r, Wid::FogMode, &["model", "force"], wx.cfg.ground_fog.force.is_some() as usize);
+        let r = row(cm, s);
+        slider(cm, r, Wid::FogAmount, 0.0, 1.0);
+        let r = row(cm, s);
+        lbl(cm, r, "Burn-off per hour");
+        slider(cm, r, Wid::FogBurn, 0.0, 3.0);
+        let r = row(cm, s);
+        lbl(cm, r, "Pool depth (m)");
+        slider(cm, r, Wid::FogDepth, 20.0, 400.0);
+        let r = row(cm, s);
+        lbl(cm, r, "Visibility (m)");
+        slider(cm, r, Wid::FogVis, 30.0, 1000.0);
+        let r = row(cm, s);
+        lbl(cm, r, "Wisps (m)");
+        slider(cm, r, Wid::FogWisp, 0.0, 120.0);
+        cm.spawn_scene(label_dim(String::new())).insert((Txt::Fog, ChildOf(s)));
+    }
     // storms: the switch, a summon, and the readout (nearest cell, storm weather here)
-    let s = section(cm, root, &mut titles, &expand, "Storms", false);
-    let r = row(cm, s);
-    lbl(cm, r, "Storms");
-    toggle(cm, r, Wid::StormsOn);
-    cm.spawn((Node { flex_grow: 1.0, ..default() }, ChildOf(r)));
-    button(cm, r, Wid::StormNow, "Storm now", None);
-    dim(cm, s, "(Storm now: a mature cell upwind that drifts over you)");
-    cm.spawn_scene(label_dim(String::new())).insert((Txt::Storm, ChildOf(s)));
+    if storms.is_some() {
+        let s = section(cm, root, &mut titles, &expand, "Storms", false);
+        let r = row(cm, s);
+        lbl(cm, r, "Storms");
+        toggle(cm, r, Wid::StormsOn);
+        cm.spawn((Node { flex_grow: 1.0, ..default() }, ChildOf(r)));
+        button(cm, r, Wid::StormNow, "Storm now", None);
+        dim(cm, s, "(Storm now: a mature cell upwind that drifts over you)");
+        cm.spawn_scene(label_dim(String::new())).insert((Txt::Storm, ChildOf(s)));
+    }
     // view
     let s = section(cm, root, &mut titles, &expand, "View", false);
     let r = row(cm, s);
@@ -370,14 +375,14 @@ fn on_bool(ev: On<ValueChange<bool>>, q: Query<&Wid>, mut d: ResMut<Panel>, mut 
 const FOG_FORCE_START: f32 = 0.9;
 const FOG_CLEAR: f32 = 0.01;
 
-fn on_select(ev: On<ValueChange<Entity>>, q: Query<&Wid>, idx: Query<&OptionIndex>, mut d: ResMut<Panel>, mut wx: ResMut<Weather>, params: Option<ResMut<CloudParams>>, mut shown: Query<&mut SelShown>, fog: Res<crate::fog::FogState>) {
+fn on_select(ev: On<ValueChange<Entity>>, q: Query<&Wid>, idx: Query<&OptionIndex>, mut d: ResMut<Panel>, mut wx: ResMut<Weather>, params: Option<ResMut<CloudParams>>, mut shown: Query<&mut SelShown>, fog: Option<Res<crate::fog::FogState>>) {
     let (Some(k), Ok(i)) = (kind(&q, ev.source), idx.get(ev.value).map(|i| i.0)) else { return };
     if let Ok(mut s) = shown.get_mut(ev.source) { s.0 = i; }
     let base = wx.cfg.clock.minutes_per_second / 60.0;
     match k {
         Wid::Rate => wx.rate = c::RATES[i.min(3)] * base,
         Wid::CovMode => d.0.coverage = if i == 0 { None } else { Some(d.0.coverage.unwrap_or(wx.here.coverage)) },
-        Wid::FogMode => wx.cfg.ground_fog.force = if i == 0 { None } else { Some(if fog.amount < FOG_CLEAR { FOG_FORCE_START } else { fog.amount }) },
+        Wid::FogMode => wx.cfg.ground_fog.force = if i == 0 { None } else { { let amount = fog.as_ref().map_or(0.0, |f| f.amount); Some(if amount < FOG_CLEAR { FOG_FORCE_START } else { amount }) } },
         Wid::Debug => d.0.debug = i as u32,
         Wid::Channel => d.0.channel = Channel::ALL[i.min(4)],
         Wid::UpdateDiv => if let Some(mut p) = params { p.update_div = [1, 2, 4][i.min(2)]; },
@@ -398,7 +403,7 @@ fn on_map_click(ev: On<PointerClick>, v: Query<(), With<MapView>>, mut d: ResMut
 
 /// Push the overrides into the weather state and the cloud uniforms. The first frame adopts the config-set values (coverage_override,
 /// debug_view) so merely loading the panel changes nothing.
-fn apply(mut d: ResMut<Panel>, mut wx: ResMut<Weather>, mut rain: ResMut<RainState>, params: Option<ResMut<CloudParams>>, storms: Option<ResMut<crate::storms::Storms>>, time: Res<Time>, mut init: Local<bool>) {
+fn apply(mut d: ResMut<Panel>, mut wx: ResMut<Weather>, rain: Option<ResMut<RainState>>, params: Option<ResMut<CloudParams>>, storms: Option<ResMut<crate::storms::Storms>>, time: Res<Time>, mut init: Local<bool>) {
     if let Some(mut s) = storms { s.hide = !d.0.clouds; }
     if let Some(mut p) = params {
         if !*init {
@@ -416,7 +421,7 @@ fn apply(mut d: ResMut<Panel>, mut wx: ResMut<Weather>, mut rain: ResMut<RainSta
     }
     if let Some(s) = d.0.wind_speed { wx.wind_mean_mps = s; }
     if d.0.rain { wx.here.precip = c::RAIN_PRECIP; }
-    rain.panel = c::precip_override(d.0.rain);
+    if let Some(mut rain) = rain { rain.panel = c::precip_override(d.0.rain); }
 }
 
 /// State -> widgets, whenever they differ (sliders, checks, number inputs, selects, the shown map channel).
@@ -425,7 +430,7 @@ fn sync_widgets(
     mut commands: Commands, d: Res<Panel>, wx: Res<Weather>, mut panels: Query<&mut Node, With<DashPanel>>,
     sliders: Query<(Entity, &Wid, &SliderValue)>, checks: Query<(Entity, &Wid, Has<Checked>), With<Checkbox>>,
     nums: Query<(Entity, &Wid, &NumberInputValue)>, sels: Query<(Entity, &Wid, &SelShown)>, rows: Query<(Entity, &OptionIndex)>, kids: Query<&Children>,
-    params: Option<Res<CloudParams>>, map_img: Option<Res<MapImage>>, mut images: ResMut<Assets<Image>>, mut shown_map: Local<Option<(Channel, Option<f32>, bool, bool)>>, fog: Res<crate::fog::FogState>,
+    params: Option<Res<CloudParams>>, map_img: Option<Res<MapImage>>, mut images: ResMut<Assets<Image>>, mut shown_map: Local<Option<(Channel, Option<f32>, bool, bool)>>, fog: Option<Res<crate::fog::FogState>>,
     storms: Option<Res<crate::storms::Storms>>,
 ) {
     for mut n in &mut panels { let want = if d.0.open { Display::Flex } else { Display::None }; if n.display != want { n.display = want; } }
@@ -434,7 +439,7 @@ fn sync_widgets(
     let g = &wx.cfg.ground_fog;
     for (e, k, v) in &sliders {
         let want = match k {
-            Wid::Hour => wx.hour, Wid::Cov => d.0.coverage.unwrap_or(wx.here.coverage), Wid::FogAmount => g.force.unwrap_or(fog.amount),
+            Wid::Hour => wx.hour, Wid::Cov => d.0.coverage.unwrap_or(wx.here.coverage), Wid::FogAmount => g.force.unwrap_or(fog.as_ref().map_or(0.0, |f| f.amount)),
             Wid::FogBurn => g.burn_per_h, Wid::FogDepth => g.depth_max_m, Wid::FogVis => g.visibility_m, Wid::FogWisp => g.wisp_m, _ => continue,
         };
         if (v.0 - want).abs() > 1e-4 { commands.entity(e).insert(SliderValue(want)); }
@@ -506,7 +511,7 @@ fn storm_txt(storms: Option<&crate::storms::Storms>, wx: &Weather, p: Vec3) -> S
 
 #[allow(clippy::too_many_arguments)]
 fn refresh_ui(
-    d: Res<Panel>, wx: Res<Weather>, rain: Res<RainState>, fog: Res<crate::fog::FogState>, cam: Query<&GlobalTransform, With<AtmosphereSettings>>, time: Res<Time>, hover: Res<MapHover>,
+    d: Res<Panel>, wx: Res<Weather>, rain: Option<Res<RainState>>, fog: Option<Res<crate::fog::FogState>>, cam: Query<&GlobalTransform, With<AtmosphereSettings>>, time: Res<Time>, hover: Res<MapHover>,
     mut ms: Local<f32>, mut texts: Query<(&Txt, &mut Text)>, mut marks: Query<(&Mark, &mut Node)>, storms: Option<Res<crate::storms::Storms>>,
     oro: Option<Res<crate::orographic::Orographic>>,
 ) {
@@ -539,10 +544,13 @@ fn refresh_ui(
                 Some(t) => { let [pr, cv] = t.sample(p.x, p.z); format!("terrain uplift: precip {pr:.2}   cover {cv:.2}") }
                 None => "terrain uplift: off".into(),
             },
-            Txt::Rain => format!("rain: intensity {:.2}   wetness {:.2}   fall {:.1} m/s   slant {:.0} deg   source {}", rain.intensity, rain.wetness, -rain.vel.y, rain.slant_deg(), rain.source()),
+            Txt::Rain => match rain.as_ref() {
+                Some(rain) => format!("rain: intensity {:.2}   wetness {:.2}   fall {:.1} m/s   slant {:.0} deg   source {}", rain.intensity, rain.wetness, -rain.vel.y, rain.slant_deg(), rain.source()),
+                None => "rain: module off".into(),
+            },
             Txt::Sun => format!("sun elevation {el:.1} deg   azimuth {az:.1} deg   heading {:.0}", c::heading_deg(fwd.to_array())),
             Txt::Frame => format!("frame {:.1} ms ({:.0} fps)", *ms, 1000.0 / ms.max(0.1)),
-            Txt::Fog => format!("fog amount {:.2}   lift {:.0} m", fog.amount, fog.lift),
+            Txt::Fog => fog.as_ref().map_or(String::new(), |fog| format!("fog amount {:.2}   lift {:.0} m", fog.amount, fog.lift)),
             Txt::Storm => storm_txt(storms.as_deref(), &wx, p),
             Txt::Hover => hover_txt.clone(),
             Txt::Pin => pin_txt.clone(),

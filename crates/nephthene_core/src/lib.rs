@@ -20,6 +20,7 @@ pub mod climate;
 pub mod cycle;
 pub mod terrain;
 pub mod high_layer;
+pub mod presets;
 pub(crate) mod mapgen;
 pub use config::{AirCfg, Clock, ClimateCfg, Clouds, Config, Fog, MapCfg, Moon, OroCfg, RainCfg, Shafts, Sky, Stars, Wind};
 use serde::Deserialize;

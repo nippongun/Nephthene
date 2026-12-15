@@ -35,10 +35,10 @@ bases). Not needed: flat high planes (main has `clouds.high`), the SDF skip (mai
 the heuristic horizon fade (our aerial perspective does it physically). Not tried yet: WeatherMaker's back-lobe-heavy phase (weights 0.2 /
 1.0) and its "roundness" ambient occlusion from the height profile.
 
-## 4. Presets (`examples/presets/`, not defaults)
+## 4. Presets (`crates/nephthene_core/presets/`, not defaults)
 
 `fair_cumulus.json` (afternoon, try `--hour 17`) and `fair_cumulus_dusk.json` (try `--hour 18.85`; turn rays off until
-`rays.cloud_block` lands). Use: `cargo run --release --example sky -- --config examples/presets/fair_cumulus.json --hour 17`.
+`rays.cloud_block` lands). Use: `cargo run --release --example sky -- --config crates/nephthene_core/presets/fair_cumulus.json --hour 17`.
 Both are F-lite plus the field layout, the billows, softer and warmer shading, and the high layer off; the afternoon one also darkens
 exposure by 0.7 EV above 6 deg of sun (deeper blue sky) and keeps detail in the far steps. Untuned art values; the owner edits them.
 

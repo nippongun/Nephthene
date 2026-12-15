@@ -6,6 +6,8 @@
 //! Headless (never opens a window; renders to an image): `cargo run --release --example sky -- --shot sky_west --out shots`.
 //!
 //! Shot options: `--shot <pose>` (examples/poses.json), `--out <dir>` (default shots), `--size WxH`, `--scale-factor f`,
+//! `--preset name` (a named look from `nephthene_core::presets`, applied before `--config`, `--hour` and `--set`; an unknown name exits 4 with the list),
+//! `--without a,b` (modules left out: clouds, rain, storms, lightning, ground_fog, rays, orographic, panel; the sky always runs),
 //! `--hour h`, `--live` (clock and wind run; default frozen), `--config file.json`, `--set path=json` (repeatable, e.g.
 //! `--set clouds.update_div=1`), `--settle frames` (default 60), `--seq count,every` / `--at a,b,c` (several frames per run),
 //! `--sway deg` (camera sway), `--turn deg,frames` (yaw turn after the first shot), `--glide vx,vz` (m/s, the camera translates and keeps looking at the pose's `look_at`), `--timeout s`, `--panel-test` (scroll the panel with synthetic pointer input, print one PANEL_SCROLL line and exit;
@@ -41,7 +43,7 @@ use bevy::{
     window::ExitCondition,
     winit::WinitPlugin,
 };
-use nephthene::{Config, NephtheneSun, NephthenePlugin, Shelter, Surfaces, Weather};
+use nephthene::{Config, Module, NephtheneSun, NephthenePlugin, Shelter, Surfaces, Weather};
 use nephthene::core::{self as w, rain::Ground as _};
 use serde::Deserialize;
 
@@ -107,7 +109,12 @@ fn pose(name: &str) -> Pose {
 /// Default config, then --config, then --hour / --live, then each --set path=json (dotted path into the config tree).
 fn config(a: &Args, shot: bool) -> Config {
     let mut v = serde_json::to_value(Config::default()).unwrap();
-    let merge = |v: &mut serde_json::Value, patch: serde_json::Value| fn_merge(v, patch);
+    let merge = w::presets::merge_json;
+    if let Some(n) = a.get("--preset") {
+        let list: Vec<_> = w::presets::PRESETS.iter().map(|(n, d)| format!("  {n}: {d}")).collect();
+        let p = Config::preset(&n).unwrap_or_else(|| die(&format!("unknown preset {n}; presets:\n{}", list.join("\n"))));
+        merge(&mut v, serde_json::to_value(p).unwrap());
+    }
     if let Some(p) = a.get("--config") {
         let s = std::fs::read_to_string(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
         merge(&mut v, serde_json::from_str(&s).unwrap_or_else(|e| die(&format!("{p}: {e}"))));
@@ -121,17 +128,21 @@ fn config(a: &Args, shot: bool) -> Config {
     }
     cfg
 }
-fn fn_merge(a: &mut serde_json::Value, b: serde_json::Value) {
-    match (a, b) {
-        (serde_json::Value::Object(x), serde_json::Value::Object(y)) => for (k, v) in y { match x.get_mut(&k) { Some(e) => fn_merge(e, v), None => { x.insert(k, v); } } },
-        (a, b) => *a = b,
-    }
+
+/// The modules named by `--without a,b` (snake_case, see `Module::name`); exit 4 on an unknown name.
+fn without(a: &Args) -> Vec<Module> {
+    let Some(list) = a.get("--without") else { return vec![] };
+    list.split(',').filter(|n| !n.is_empty()).map(|n| Module::from_name(n).unwrap_or_else(|| {
+        let all: Vec<_> = Module::ALL.iter().map(|m| m.name()).collect();
+        die(&format!("--without {n}: unknown module; modules: {}", all.join(", ")))
+    })).collect()
 }
 
 fn main() {
     let args = Args(std::env::args().skip(1).collect());
     let shot = args.get("--shot");
     let cfg = config(&args, shot.is_some());
+    let off = without(&args);
     if args.has("--print-config") { println!("{}", cfg.to_json()); return; }
     let start = args.get("--pose").map(|n| pose(&n));
     if shot.is_none() && std::env::var("CLAUDECODE").as_deref() == Ok("1") && std::env::var("NEPHTHENE_ALLOW_WINDOW").is_err() {
@@ -155,7 +166,8 @@ fn main() {
     if args.has("--mountains") { app.insert_resource(nephthene::Ground(nephthene::core::terrain::mountains())); }
     if args.has("--roof") || args.has("--canopy") { app.insert_resource(Roof { shelter: args.has("--roof") }); }
     if args.has("--room") || args.has("--room-window") { app.insert_resource(Room { window: args.has("--room-window"), lit: args.has("--room-lit"), tint: args.has("--room-tint"), deep: args.has("--room-deep") }); }
-    app.add_plugins(NephthenePlugin::new(cfg.clone())).insert_resource(Cfg(cfg)).add_systems(Startup, scene);
+    let plugin = off.into_iter().fold(NephthenePlugin::new(cfg.clone()), |p, m| p.without(m));
+    app.add_plugins(plugin).insert_resource(Cfg(cfg)).add_systems(Startup, scene);
     // The host owns its surfaces: this example's material, its shader and the system that fills it from Nephthene's published state.
     load_internal_asset!(app, SURFACE_SHADER, "surface.wesl", Shader::from_wesl);
     app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default())

@@ -25,7 +25,7 @@ default_type=0.3`, `clouds.look.cov_boost=1`), read by the author and by Gemini 
 | N6-knobs | knobs.rs | panel sliders | core tests |
 | N7-gates | tests/look_ref.rs | relief (direct-light high-pass), billows (roughness, area, skip_empty exact) | the gates |
 | N8-cost | tests/cost.rs | `cost_clouds_light_detail` <= +0.5 ms | cost (Metal) |
-| N9-preset (planner) | examples/presets/*.json, docs | afternoon and sunset presets built from F-lite and the new knobs, judged against the reference with `look` | before/after read |
+| N9-preset (planner) | crates/nephthene_core/presets/*.json, docs | afternoon and sunset presets built from F-lite and the new knobs, judged against the reference with `look` | before/after read |
 
 Executors: `quick` (Haiku) for mechanical nodes, `worker` (Sonnet) for N3 and N7. Sequential (one writer). Final: a fresh verifier.
 Every knob is off by default: `/tmp/neph_same.sh` (defaults against a main build, max diff <= 1 level) and the golden test stay green.
