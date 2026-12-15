@@ -1,0 +1,98 @@
+{
+  "args": [
+    "--preset",
+    "fair_cumulus",
+    "--hour",
+    "13",
+    "--without",
+    "ground_fog",
+    "--set",
+    "clouds.render_scale=1.0",
+    "--set",
+    "clouds.update_div=1",
+    "--set",
+    "rain.force=0.0",
+    "--set",
+    "wind.from_deg=300",
+    "--set",
+    "wind.speed_mps=8",
+    "--set",
+    "rain.cover_up_per_s=0.15"
+  ],
+  "duration_s": 8,
+  "fps": 30,
+  "every": 4,
+  "settle": 240,
+  "size": [
+    1920,
+    1080
+  ],
+  "camera": [
+    {
+      "t": 0,
+      "pos": [
+        8500,
+        30,
+        1800
+      ],
+      "agl": true,
+      "look_at": [
+        -3500,
+        300,
+        -6500
+      ],
+      "fov_deg": 42
+    },
+    {
+      "t": 8,
+      "pos": [
+        8300,
+        40,
+        1500
+      ],
+      "agl": true,
+      "look_at": [
+        -3500,
+        0,
+        -6800
+      ],
+      "fov_deg": 42
+    }
+  ],
+  "weather": [
+    {
+      "t": 0,
+      "set": {
+        "hour": 13.0,
+        "air.mean_c": 10.0,
+        "clouds.coverage_override": 0.4,
+        "rain.force": 0.0
+      }
+    },
+    {
+      "t": 1.0,
+      "set": {
+        "rain.force": 0.0
+      }
+    },
+    {
+      "t": 4.5,
+      "set": {
+        "air.mean_c": -7.5,
+        "clouds.coverage_override": 0.6
+      }
+    },
+    {
+      "t": 5.0,
+      "set": {
+        "rain.force": 0.8
+      }
+    },
+    {
+      "t": 8,
+      "set": {
+        "hour": 13.6
+      }
+    }
+  ]
+}

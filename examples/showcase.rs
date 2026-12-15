@@ -24,6 +24,7 @@
 mod sky;
 
 use bevy::{
+    camera::visibility::VisibilityRange,
     asset::{load_internal_asset, uuid_handle},
     light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, light_consts::lux},
     mesh::{Indices, PrimitiveTopology},
@@ -34,6 +35,8 @@ use bevy::{
     asset::RenderAssetUsages,
 };
 use nephthene::{Ground, NephtheneSun, Surfaces, Weather, core::rain::{Ground as _, HeightGrid}};
+use serde::Deserialize;
+use serde_json::Value;
 use sky::{Cam, SurfaceGpu};
 
 type ShowMaterial = ExtendedMaterial<StandardMaterial, ShowSurface>;
@@ -67,8 +70,28 @@ const TREELINE_M: f32 = 1750.0;
 const BASE: &str = r#"{"fog": {"visibility_m": 40000.0}, "clouds": {"far_lod": {"enabled": false}}}"#;
 
 fn main() {
-    sky::run(BASE, |app, _| {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `--film clip.json`: the clip's own arguments first (they win over the command line's), then the shot it renders.
+    let film = args.iter().position(|a| a == "--film").map(|i| {
+        let path = args.get(i + 1).cloned().unwrap_or_else(|| fail("--film clip.json"));
+        args.drain(i..i + 2);
+        Film::load(&path)
+    });
+    if let Some(f) = &film {
+        let c = &f.clip;
+        let mut a = c.args.clone();
+        a.extend(["--shot".into(), "show_valley".into(), "--size".into(), format!("{}x{}", c.size[0], c.size[1]), "--seq".into(),
+            format!("{},{}", f.frames(), c.every), "--settle".into(), c.settle.to_string(), "--timeout".into(), "86400".into()]);
+        a.append(&mut args);
+        args = a;
+    }
+    sky::run_with(args, BASE, |app, _| {
         load_internal_asset!(app, SHOW_SHADER, "showcase_surface.wesl", Shader::from_wesl);
+        if let Some(f) = film {
+            println!("FILM {} frames, a frame every {} updates", f.frames(), f.clip.every);
+            app.insert_resource(f).add_systems(PostStartup, film_start)
+                .add_systems(Update, direct.before(sky::drive).before(nephthene::NephtheneSet::Tick));
+        }
         app.insert_resource(Ground(terrain()))
             .insert_resource(DirectionalLightShadowMap { size: 4096 })
             .add_plugins(MaterialPlugin::<ShowMaterial>::default())
@@ -209,13 +232,18 @@ fn scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
     ));
 }
 
-/// Conifers: three stacked cones on a trunk, merged into one mesh per 2 km tile (a few hundred thousand vertices in all). Candidates on
-/// a jittered 30 m grid are kept by the forest density and each grows a clump of one to three trees.
+/// Conifers, two levels of detail merged into one mesh per 1 km tile each: near a tile (its centre within `NEAR_M`) every tree is a
+/// trunk under five to nine drooping tiers with ragged rims; farther away, three stacked cones. Candidates on a jittered 36 m grid are
+/// kept by the forest density and each grows a clump of one to five trees of one of three kinds (spruce, fir, a young tree), leaning a
+/// little. Boulders lie in the near tiles only: scattered in the meadows, dense on scree.
 fn trees(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, g: &HeightGrid) {
     const STEP: f32 = 36.0;
-    const TILE: f32 = 2000.0;
+    const TILE: f32 = 1000.0;
+    const NEAR_M: f32 = 2800.0;
     let tiles = (SIZE_M / TILE) as usize;
-    let mut parts: Vec<Part> = (0..tiles * tiles).map(|_| Part::default()).collect();
+    let tile = |x: f32, z: f32| ((((z - g.max_z + SIZE_M) / TILE) as usize).min(tiles - 1)) * tiles + (((x - g.min_x) / TILE) as usize).min(tiles - 1);
+    let mut near: Vec<Part> = (0..tiles * tiles).map(|_| Part::default()).collect();
+    let mut far: Vec<Part> = (0..tiles * tiles).map(|_| Part::default()).collect();
     let n = (SIZE_M / STEP) as i32;
     let mut count = 0;
     for j in 0..n {
@@ -224,64 +252,175 @@ fn trees(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &mut Assets<S
             let f = forest(g, cx, cz);
             if hash(i + 31, j - 17) > f * 1.4 { continue; }
             for t in 0..1 + (hash(i - 5, j + 3) * 5.0 * f) as i32 {
-                let r = |s: i32| hash(i * 4 + t + s, j * 4 - t);
+                let r = |s: i32| hash(i * 4 + t + s * 977, j * 4 - t + s * 131);
                 let (x, z) = (cx + (r(1) - 0.5) * 22.0, cz + (r(2) - 0.5) * 22.0);
-                let k = ((((z - g.max_z + SIZE_M) / TILE) as usize).min(tiles - 1)) * tiles + (((x - g.min_x) / TILE) as usize).min(tiles - 1);
-                let hgt = 14.0 + 14.0 * r(3);
-                let shade = 0.7 + 0.6 * r(4);
-                parts[k].tree(Vec3::new(x, g.height(x, z) - 0.5, z), hgt, hgt * (0.2 + 0.06 * r(5)), [0.03 * shade, 0.06 * shade, 0.03 * shade, 1.0]);
+                let y = g.height(x, z);
+                let k = tile(x, z);
+                // Kind: spruce (narrow, dark, many tiers) more often higher up, fir (broad, lighter, fewer tiers), or a young tree.
+                let hi = smoothstep(VALLEY_M + 100.0, TREELINE_M, y);
+                let kind = if r(3) < 0.18 { 2 } else if r(4) < 0.45 + 0.4 * hi { 0 } else { 1 };
+                let (hgt, width, tiers, crown) = match kind {
+                    0 => (16.0 + 18.0 * r(5), 0.2 + 0.06 * r(6), 7 + (r(7) * 3.0) as u32, [0.020, 0.040, 0.022]),
+                    1 => (11.0 + 12.0 * r(5), 0.28 + 0.08 * r(6), 5 + (r(7) * 2.0) as u32, [0.034, 0.056, 0.022]),
+                    _ => (3.0 + 6.0 * r(5), 0.3 + 0.08 * r(6), 4 + (r(7) * 2.0) as u32, [0.036, 0.066, 0.030]),
+                };
+                // Smaller and sparser toward the treeline; shade from tree to tree.
+                let hgt = hgt * (1.0 - 0.45 * hi);
+                let shade = 0.65 + 0.7 * r(8);
+                let crown = [crown[0] * shade * (0.8 + 0.4 * r(9)), crown[1] * shade, crown[2] * shade * (0.8 + 0.4 * r(10)), 1.0];
+                let lean = Vec3::new((r(11) - 0.5) * 0.08, 1.0, (r(12) - 0.5) * 0.08).normalize();
+                let base = Vec3::new(x, y - 0.5, z);
+                near[k].conifer(base, lean, hgt, hgt * width, tiers, crown, (i * 131 + j * 7 + t) as u32);
+                far[k].cones(base, lean, hgt, hgt * width, crown);
                 count += 1;
             }
         }
     }
-    println!("SHOWCASE trees {count}");
-    let mat = mats.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.85, reflectance: 0.2, ..default() });
-    for p in parts.into_iter().filter(|p| !p.pos.is_empty()) {
-        let m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p.pos).with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, p.nrm)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, p.col).with_inserted_indices(Indices::U32(p.idx));
-        commands.spawn((Name::new("Trees"), Mesh3d(meshes.add(m)), MeshMaterial3d(mat.clone())));
+    // Boulders on a jittered 9 m grid, only where a near tile can show them.
+    const ROCK_STEP: f32 = 9.0;
+    let m = (SIZE_M / ROCK_STEP) as i32;
+    let mut rocks = 0;
+    for j in 0..m {
+        for i in 0..m {
+            let (x, z) = (g.min_x + (i as f32 + hash(i - 3, j + 11)) * ROCK_STEP, g.max_z - SIZE_M + (j as f32 + hash(j + 5, i - 9)) * ROCK_STEP);
+            if x.abs().max(z.abs()) > SIZE_M / 2.0 - 3500.0 { continue; }
+            let y = g.height(x, z);
+            if y < WATER_M + 1.5 { continue; }
+            let steep = smoothstep(0.92, 0.75, up(g, x, z));
+            // Clusters: a 150 m noise patch gates them, scree (steep or high) is thick with them.
+            let patch = smoothstep(0.05, 0.35, fbm(x - 1700.0, z + 2900.0, 150.0, 2));
+            let want = 0.012 + 0.25 * patch * (0.15 + steep.max(smoothstep(1500.0, 2200.0, y)));
+            if hash(i + 101, j - 77) > want { continue; }
+            let r = |s: i32| hash(i * 3 + s * 389, j * 5 - s * 211);
+            let size = 0.3 + 1.7 * r(1) * r(2) + 1.5 * steep * r(3);
+            near[tile(x, z)].boulder(Vec3::new(x, y, z), size, r(4), (i * 7919 + j) as u32);
+            rocks += 1;
+        }
     }
+    println!("SHOWCASE trees {count} boulders {rocks}");
+    let mat = mats.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.85, reflectance: 0.2, ..default() });
+    for (lod, parts) in [(VisibilityRange::abrupt(0.0, NEAR_M), near), (VisibilityRange::abrupt(NEAR_M, 1.0e9), far)] {
+        let lod = VisibilityRange { use_aabb: true, ..lod };
+        for p in parts.into_iter().filter(|p| !p.pos.is_empty()) {
+            let m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p.pos).with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, p.nrm)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, p.col).with_inserted_indices(Indices::U32(p.idx));
+            commands.spawn((Name::new("Trees"), Mesh3d(meshes.add(m)), MeshMaterial3d(mat.clone()), lod.clone()));
+        }
+    }
+}
+
+/// A small deterministic random stream for one prop.
+struct Rng(u32);
+impl Rng {
+    fn next(&mut self) -> f32 { self.0 = self.0.wrapping_mul(747_796_405).wrapping_add(2_891_336_453); hash(self.0 as i32, 0x2c1b) }
+    fn pm(&mut self, a: f32) -> f32 { (self.next() - 0.5) * 2.0 * a }
 }
 
 #[derive(Default)]
 struct Part { pos: Vec<[f32; 3]>, nrm: Vec<[f32; 3]>, col: Vec<[f32; 4]>, idx: Vec<u32> }
 impl Part {
-    /// One conifer at `p` (base), `h` tall, crown radius `r`: a trunk under three stacked cones.
-    fn tree(&mut self, p: Vec3, h: f32, r: f32, crown: [f32; 4]) {
-        const SIDES: u32 = 6;
-        let ring = |k: u32| { let a = k as f32 / SIDES as f32 * std::f32::consts::TAU; (a.cos(), a.sin()) };
-        // Trunk: a square prism to the lower crown.
-        let (b, tr) = (self.pos.len() as u32, 0.06 * r);
-        for k in 0..4 {
-            let (c, s) = ring(k * SIDES / 4 + 1);
-            for y in [0.0, 0.2 * h] {
-                self.pos.push((p + Vec3::new(c * tr, y, s * tr)).to_array());
-                self.nrm.push([c, 0.0, s]);
-                self.col.push([0.03, 0.025, 0.02, 1.0]);
+    fn vert(&mut self, p: Vec3, n: Vec3, c: [f32; 4]) -> u32 {
+        self.pos.push(p.to_array());
+        self.nrm.push(n.normalize_or(Vec3::Y).to_array());
+        self.col.push(c);
+        self.pos.len() as u32 - 1
+    }
+
+    /// A tapered five-sided trunk from `p` along `axis` to height `top`, radius `rad` at the foot.
+    fn trunk(&mut self, p: Vec3, axis: Vec3, top: f32, rad: f32, c: [f32; 4]) {
+        let (u, v) = axis.any_orthonormal_pair();
+        let b = self.pos.len() as u32;
+        for k in 0..5 {
+            let a = k as f32 / 5.0 * std::f32::consts::TAU;
+            let d = u * a.cos() + v * a.sin();
+            self.vert(p + d * rad, d, c);
+            self.vert(p + axis * top + d * rad * 0.35, d, c);
+        }
+        for k in 0..5 { let (a, n) = (b + 2 * k, b + 2 * ((k + 1) % 5)); self.idx.extend([a, a + 1, n + 1, a, n + 1, n]); }
+    }
+
+    /// A conifer at `p` (base) growing along `axis`, `h` tall, crown radius `r`, `tiers` drooping whorls: each a fan from a point on
+    /// the stem through a ring at half its reach (raised) to a ragged rim of branch tips that hang below where they leave the stem. Tips
+    /// are lighter (sunlit needles), the inside darker, the lower tiers darker still.
+    fn conifer(&mut self, p: Vec3, axis: Vec3, h: f32, r: f32, tiers: u32, crown: [f32; 4], seed: u32) {
+        const M: u32 = 11;
+        let mut rng = Rng(seed);
+        self.trunk(p, axis, 0.75 * h, 0.05 * r + 0.08, [0.035, 0.026, 0.018, 1.0]);
+        let (u, v) = axis.any_orthonormal_pair();
+        let tint = |c: [f32; 4], k: f32| [c[0] * k, c[1] * k, c[2] * k, 1.0];
+        let bottom = 0.14 + 0.1 * rng.next();
+        for tier in 0..tiers {
+            let s = tier as f32 / tiers as f32;
+            // Stem point of this whorl, its reach (a narrowing profile with a rounded top) and how far its tips hang.
+            let y0 = h * (bottom + (1.0 - bottom) * s) + rng.pm(0.25) * h / tiers as f32;
+            let reach = r * (1.0 - s).powf(0.85) * (0.85 + 0.3 * rng.next()) + 0.08 * r;
+            let top = p + axis * (y0 + (1.0 - bottom) * h / tiers as f32 * 1.7).min(h);
+            let droop = reach * (0.3 + 0.25 * rng.next());
+            let light = 0.55 + 0.45 * s;
+            let spin = rng.next() * std::f32::consts::TAU;
+            let apex = self.vert(top, axis, tint(crown, 1.1 * light));
+            let b = self.pos.len() as u32;
+            for k in 0..M {
+                let a = spin + (k as f32 + rng.pm(0.3)) / M as f32 * std::f32::consts::TAU;
+                let d = u * a.cos() + v * a.sin();
+                // Alternate long and short branches, each jittered: a ragged, uneven rim.
+                let len = reach * if k % 2 == 0 { 0.95 + rng.pm(0.18) } else { 0.62 + rng.pm(0.18) };
+                let stem = p + axis * y0;
+                let mid = stem + d * len * 0.5 + axis * (top - stem).length() * 0.35;
+                let tip = stem + d * len - axis * droop * (len / reach);
+                let n = d * 0.8 + axis * 0.6;
+                let jitter = 0.85 + 0.3 * rng.next();
+                self.vert(mid, n, tint(crown, 0.55 * light * jitter));
+                self.vert(tip, d + axis * 0.2, tint(crown, 1.35 * light * jitter));
+            }
+            for k in 0..M {
+                let (m0, t0, m1, t1) = (b + 2 * k, b + 2 * k + 1, b + 2 * ((k + 1) % M), b + 2 * ((k + 1) % M) + 1);
+                self.idx.extend([m0, apex, m1, m0, m1, t1, m0, t1, t0]);
+                // Underside (seen from below a crown, and from the far side through gaps).
+                self.idx.extend([t0, t1, m1, t0, m1, m0]);
             }
         }
-        for k in 0..4 { let (a, n) = (b + 2 * k, b + 2 * ((k + 1) % 4)); self.idx.extend([a, a + 1, n + 1, a, n + 1, n]); }
-        // Three cones: (ring height, apex height, radius) as fractions of h and r.
+    }
+
+    /// The far version: three stacked cones on a trunk, axis leaning like the near one.
+    fn cones(&mut self, p: Vec3, axis: Vec3, h: f32, r: f32, crown: [f32; 4]) {
+        const SIDES: u32 = 5;
+        let (u, v) = axis.any_orthonormal_pair();
+        self.trunk(p, axis, 0.2 * h, 0.06 * r, [0.03, 0.025, 0.02, 1.0]);
         for (y0, y1, rr) in [(0.12, 0.55, 1.0), (0.35, 0.8, 0.78), (0.6, 1.0, 0.5)] {
             let (b, (y0, y1, rr)) = (self.pos.len() as u32, (y0 * h, y1 * h, rr * r));
             for k in 0..SIDES {
-                let (c, s) = ring(k);
-                self.pos.push((p + Vec3::new(c * rr, y0, s * rr)).to_array());
-                self.nrm.push(Vec3::new(c * (y1 - y0), rr, s * (y1 - y0)).normalize().to_array());
+                let a = k as f32 / SIDES as f32 * std::f32::consts::TAU;
+                let d = u * a.cos() + v * a.sin();
                 // Darker at the rim: the tier above shades it.
-                self.col.push(crown.map(|v| v * 0.55));
+                self.vert(p + axis * y0 + d * rr, d * (y1 - y0) + axis * rr, crown.map(|v| v * 0.55));
             }
-            self.pos.push((p + Vec3::Y * y1).to_array());
-            self.nrm.push([0.0, 1.0, 0.0]);
-            self.col.push(crown);
-            let apex = b + SIDES;
-            for k in 0..SIDES {
-                let (a, n) = (b + k, b + (k + 1) % SIDES);
-                self.idx.extend([a, apex, n]);
-                // Underside, seen from a camera under the crown.
-                if k > 0 && k + 1 < SIDES { self.idx.extend([b, n, a]); }
+            let apex = self.vert(p + axis * y1, axis, crown);
+            for k in 0..SIDES { self.idx.extend([b + k, apex, b + (k + 1) % SIDES]); }
+        }
+    }
+
+    /// A boulder at `p` about `size` m across, half buried: a squashed, dented octahedron-based blob (two rings of six), lichen grey
+    /// to brown by `tone`.
+    fn boulder(&mut self, p: Vec3, size: f32, tone: f32, seed: u32) {
+        let mut rng = Rng(seed);
+        let c = { let k = 0.08 + 0.08 * rng.next(); [k * (1.0 + 0.25 * tone), k * (1.0 + 0.1 * tone), k * 0.95, 1.0] };
+        let (sx, sy, sz) = (size * (0.8 + 0.4 * rng.next()), size * (0.45 + 0.25 * rng.next()), size * (0.8 + 0.4 * rng.next()));
+        let spin = rng.next() * std::f32::consts::TAU;
+        let at = |a: f32, e: f32, k: f32| Vec3::new(a.cos() * e.cos() * sx, e.sin() * sy, a.sin() * e.cos() * sz) * 0.5 * k;
+        let top = self.vert(p + Vec3::Y * sy * 0.45, Vec3::Y, c.map(|v| v * 1.15));
+        let b = self.pos.len() as u32;
+        for (ring, e) in [(0, 0.45f32), (1, -0.35f32)] {
+            for k in 0..6 {
+                let a = spin + (k as f32 + 0.5 * ring as f32 + rng.pm(0.2)) / 6.0 * std::f32::consts::TAU;
+                let q = at(a, e, 0.85 + 0.3 * rng.next());
+                self.vert(p + q, q / Vec3::new(sx, sy, sz), c.map(|v| v * (0.85 + 0.3 * rng.next())));
             }
+        }
+        for k in 0..6 {
+            let (a0, a1, l0, l1) = (b + k, b + (k + 1) % 6, b + 6 + k, b + 6 + (k + 1) % 6);
+            self.idx.extend([top, a1, a0, a0, a1, l0, a1, l1, l0]);
         }
     }
 }
@@ -305,3 +444,126 @@ fn weather_look(surfaces: Surfaces, wx: Res<Weather>, cam: Query<&GlobalTransfor
         *once = true;
     }
 }
+
+// ---------------------------------------------------------------- film director
+
+/// `--film clip.json`: a scripted shot. The camera follows `camera` keys (Catmull-Rom through positions, look-at points and fields of
+/// view), the weather follows `weather` keys; the run renders `duration_s * fps + 1` frames, one every `every` updates of the fixed
+/// 60 Hz step after `settle` updates at the first keys, as `<pose>_NN.png` in `--out`.
+#[derive(Deserialize)]
+struct Clip {
+    /// sky.rs arguments for the run (`--preset`, `--hour`, `--set`, `--without`, ...): the startup config.
+    #[serde(default)] args: Vec<String>,
+    duration_s: f32, fps: f32, every: u32, settle: u32, size: [u32; 2],
+    camera: Vec<CamKey>,
+    #[serde(default)] weather: Vec<WxKey>,
+}
+/// A camera key at `t` s; `agl`: `pos.y` is metres above the ground there.
+#[derive(Deserialize, Clone, Copy)]
+struct CamKey { t: f32, pos: Vec3, look_at: Vec3, fov_deg: f32, #[serde(default)] agl: bool }
+/// Weather at `t` s: config paths (as `--set`) to JSON values. Numbers and arrays of numbers ease (smoothstep) to the next key of the
+/// same path; anything else switches when its key is reached. `hour` is the clock (not a config path).
+#[derive(Deserialize)]
+struct WxKey { t: f32, set: serde_json::Map<String, Value> }
+
+#[derive(Resource)]
+struct Film { clip: Clip, tracks: Vec<(String, Vec<(f32, Value)>)> }
+impl Film {
+    fn load(path: &str) -> Film {
+        let s = std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+        let mut clip: Clip = serde_json::from_str(&s).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+        if clip.camera.is_empty() || clip.every == 0 || clip.fps <= 0.0 { fail(&format!("{path}: want camera keys, every >= 1, fps > 0")); }
+        clip.camera.sort_by(|a, b| a.t.total_cmp(&b.t));
+        clip.weather.sort_by(|a, b| a.t.total_cmp(&b.t));
+        let mut tracks: Vec<(String, Vec<(f32, Value)>)> = vec![];
+        for k in &clip.weather {
+            for (p, v) in &k.set {
+                match tracks.iter_mut().find(|(q, _)| q == p) {
+                    Some((_, keys)) => keys.push((k.t, v.clone())),
+                    None => tracks.push((p.clone(), vec![(k.t, v.clone())])),
+                }
+            }
+        }
+        Film { clip, tracks }
+    }
+    fn frames(&self) -> u32 { (self.clip.duration_s * self.clip.fps).round() as u32 + 1 }
+    /// Film seconds at this update: 0 through the settle, then 1 / (every * fps) per update.
+    fn time(&self, shot: &sky::Shot) -> f32 {
+        let f = if shot.fired { shot.frames + 1 } else { 0 };
+        (f as f32 / (self.clip.every as f32 * self.clip.fps)).min(self.clip.duration_s)
+    }
+    fn camera(&self, t: f32) -> (Vec3, Vec3, f32) {
+        let k = &self.clip.camera;
+        let i = k.iter().rposition(|c| c.t <= t).unwrap_or(0);
+        if i + 1 >= k.len() { return (k[i].pos, k[i].look_at, k[i].fov_deg); }
+        let (a, b) = (k[i], k[i + 1]);
+        let (p, n) = (k[i.saturating_sub(1)], k[(i + 2).min(k.len() - 1)]);
+        let u = ((t - a.t) / (b.t - a.t).max(1e-6)).clamp(0.0, 1.0);
+        let dt = b.t - a.t;
+        // Cubic Hermite with Catmull-Rom tangents over uneven key times (velocity continuous across keys); flat at the ends.
+        let tan = |l: &CamKey, r: &CamKey, f: &dyn Fn(&CamKey) -> Vec3| if r.t > l.t { (f(r) - f(l)) / (r.t - l.t) * dt } else { Vec3::ZERO };
+        let herm = |f: &dyn Fn(&CamKey) -> Vec3| {
+            let (m0, m1) = (if i == 0 { Vec3::ZERO } else { tan(&p, &b, f) }, if i + 2 >= k.len() { Vec3::ZERO } else { tan(&a, &n, f) });
+            let (u2, u3) = (u * u, u * u * u);
+            f(&a) * (2.0 * u3 - 3.0 * u2 + 1.0) + m0 * (u3 - 2.0 * u2 + u) + f(&b) * (-2.0 * u3 + 3.0 * u2) + m1 * (u3 - u2)
+        };
+        (herm(&|c| c.pos), herm(&|c| c.look_at), herm(&|c| Vec3::splat(c.fov_deg)).x)
+    }
+}
+
+/// A track's value at `t`: numbers (and arrays of numbers) eased between keys, others held from the last key reached.
+fn track_at(keys: &[(f32, Value)], t: f32) -> Value {
+    let i = keys.iter().rposition(|(kt, _)| *kt <= t).unwrap_or(0);
+    let Some((t1, b)) = keys.get(i + 1).filter(|_| keys[i].0 <= t) else { return keys[i].1.clone() };
+    let (t0, a) = (keys[i].0, &keys[i].1);
+    let u = smoothstep(t0, *t1, t) as f64;
+    let mix = |x: &Value, y: &Value| Some(serde_json::json!(x.as_f64()? + (y.as_f64()? - x.as_f64()?) * u));
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() =>
+            x.iter().zip(y).map(|(x, y)| mix(x, y)).collect::<Option<Vec<_>>>().map_or(a.clone(), Value::Array),
+        _ => mix(a, b).unwrap_or_else(|| a.clone()),
+    }
+}
+
+/// Keys with `agl` give the camera's height above the ground under it; then the camera at the clip's first key before anything reads it.
+fn film_start(mut film: ResMut<Film>, ground: Res<Ground>, mut cam: Query<(&mut Transform, &mut GlobalTransform), With<Cam>>) {
+    for k in film.clip.camera.iter_mut().filter(|k| k.agl) { k.pos.y += ground.0.height(k.pos.x, k.pos.z); k.agl = false; }
+    let (p, l, _) = film.camera(0.0);
+    for (mut t, mut g) in &mut cam { *t = Transform::from_translation(p).looking_at(l, Vec3::Y); *g = GlobalTransform::from(*t); }
+}
+
+/// Each update: the camera and the weather at the clip's time. The weather goes in the way the panel edits it live: `Weather.cfg`
+/// (`set_path`, only when a value changed), the clock (`Weather.hour`), the panel's coverage override and `RainState.force`.
+fn direct(film: Res<Film>, shot: Res<sky::Shot>, mut wx: ResMut<Weather>, rain: Option<ResMut<nephthene::RainState>>,
+    #[cfg(feature = "panel")] panel: Option<ResMut<nephthene::Panel>>, mut cam: Query<(&mut Transform, &mut Projection), With<Cam>>,
+    mut last: Local<Vec<Option<Value>>>) {
+    let t = film.time(&shot);
+    let (p, l, fov) = film.camera(t);
+    for (mut tr, mut pr) in &mut cam {
+        *tr = Transform::from_translation(p).looking_at(l, Vec3::Y);
+        if let Projection::Perspective(pp) = &mut *pr { pp.fov = fov.to_radians(); }
+    }
+    last.resize(film.tracks.len(), None);
+    let (mut rain, mut cov) = (rain, None);
+    for (k, (path, keys)) in film.tracks.iter().enumerate() {
+        let v = track_at(keys, t);
+        let num = v.as_f64().map(|x| x as f32);
+        match path.as_str() {
+            "hour" => { if let Some(h) = num { wx.hour = h.rem_euclid(24.0); } continue; }
+            "clouds.coverage_override" => cov = Some(num),
+            "rain.force" => if let Some(r) = rain.as_mut() { r.force = num; },
+            // The clock's rate, as the panel's rate select sets it (with `--live`; a shot's clock is otherwise frozen).
+            "clock.minutes_per_second" => if let Some(m) = num { wx.rate = m / 60.0; },
+            _ => {}
+        }
+        if last[k].as_ref() == Some(&v) { continue; }
+        wx.cfg.set_path(path, &v.to_string()).unwrap_or_else(|e| fail(&e));
+        last[k] = Some(v);
+    }
+    #[cfg(feature = "panel")]
+    if let (Some(c), Some(mut d)) = (cov, panel) { d.0.coverage = c; }
+    #[cfg(not(feature = "panel"))]
+    let _ = cov;
+}
+
+fn fail(m: &str) -> ! { eprintln!("{m}"); std::process::exit(4) }

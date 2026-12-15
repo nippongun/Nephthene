@@ -152,8 +152,11 @@ fn main() {
 
 /// The app without a scene: arguments, config (`base`: the host's own defaults, partial JSON), plugins, this file's surface material,
 /// and the shot or look-around camera. `host` adds the scene (examples/showcase.rs includes this file as a module and passes its own).
-pub fn run(base: &str, host: impl FnOnce(&mut App, &Args)) {
-    let args = Args(std::env::args().skip(1).collect());
+pub fn run(base: &str, host: impl FnOnce(&mut App, &Args)) { run_with(std::env::args().skip(1).collect(), base, host) }
+
+/// `run` with the arguments given instead of the command line's (examples/showcase.rs `--film` prepends a clip's own).
+pub fn run_with(args: Vec<String>, base: &str, host: impl FnOnce(&mut App, &Args)) {
+    let args = Args(args);
     let shot = args.get("--shot");
     let cfg = config(&args, shot.is_some(), base);
     let off = without(&args);
@@ -464,10 +467,11 @@ fn panel_scroll_test(shot: Res<Shot>, target: Res<Target>, mut input: MessageWri
 }
 
 #[derive(Resource)]
-struct Target(Handle<Image>);
+pub struct Target(Handle<Image>);
 
+/// The shot in progress. `fired`: the settle frames are done and the first image is taken; then `frames` counts updates since.
 #[derive(Resource)]
-struct Shot { pose: Pose, resize: Option<(u32, [u32; 2])>, atmo_off: Option<(u32, u32)>, out: String, frames: u32, fired: bool, taken: u32, seq: Option<(u32, u32, Option<Vec<u32>>)>, sf: f32, sway: Option<f32>, turn: Option<(f32, f32)>, glide: Option<Vec3>, settle: u32, timeout: f32, panel_test: bool, panel_red: bool, describe: bool, no_tonemap: bool }
+pub struct Shot { pose: Pose, resize: Option<(u32, [u32; 2])>, atmo_off: Option<(u32, u32)>, out: String, pub frames: u32, pub fired: bool, taken: u32, seq: Option<(u32, u32, Option<Vec<u32>>)>, sf: f32, sway: Option<f32>, turn: Option<(f32, f32)>, glide: Option<Vec3>, settle: u32, timeout: f32, panel_test: bool, panel_red: bool, describe: bool, no_tonemap: bool }
 
 fn target_image(images: &mut Assets<Image>, [w, h]: [u32; 2]) -> Handle<Image> {
     let mut img = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
@@ -523,7 +527,7 @@ fn cam_motion(mut cams: Query<&mut Transform, With<Cam>>, shot: Res<Shot>, mut b
     }
 }
 
-fn drive(mut commands: Commands, mut shot: ResMut<Shot>, target: Res<Target>, wx: Res<Weather>, mut exit: MessageWriter<AppExit>, mut started: Local<Option<std::time::Instant>>, mut ready_frames: Local<u32>) {
+pub fn drive(mut commands: Commands, mut shot: ResMut<Shot>, target: Res<Target>, wx: Res<Weather>, mut exit: MessageWriter<AppExit>, mut started: Local<Option<std::time::Instant>>, mut ready_frames: Local<u32>) {
     // The panel test takes no shot and exits on its own; only the wall-clock timeout still applies.
     if shot.panel_test {
         if started.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f32() > shot.timeout { eprintln!("timeout"); exit.write(AppExit::from_code(3)); }

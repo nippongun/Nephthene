@@ -86,11 +86,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // Rock where the mesh is steep, then the normal bent by crags (strong on rock) and tufts.
         let steep0 = smoothstep(0.84, 0.66, pbr_input.world_normal.y + (m2 - 0.5) * 0.12 + (m4 - 0.5) * 0.06);
         let g = (bump(p, 90.0, 14.0, dist) + bump(p + 31.0, 22.0, 3.0, dist) + bump(p - 7.0, 5.0, 0.5, dist)) * (0.25 + 0.75 * steep0)
-            + bump(p + 3.0, 1.5, 0.12, dist) + bump(p - 9.0, 0.4, 0.03, dist);
+            + bump(p + 3.0, 1.5, 0.2, dist) + bump(p - 9.0, 0.4, 0.05, dist) + bump(p + 1.0, 0.12, 0.012, dist);
         pbr_input.N = bent(pbr_input.N, g);
         let n = pbr_input.N.y;
         // Linear albedos.
-        let meadow = mix(vec3(0.035, 0.062, 0.016), vec3(0.1, 0.09, 0.033), clamp(m1 * 0.5 + m2 * 0.3 + m4 * 0.3 + m5 * 0.25 - 0.2, 0.0, 1.0));
+        // Grass: dry and lush patches from 2.5 km down to tufts of a few metres, and clumps of darker and paler blades near the camera.
+        let near = 1.0 - smoothstep(40.0, 160.0, dist);
+        let blades = (vnoise(p / 0.5 + 4.0) - 0.5) * 0.5 + (vnoise(p / 2.2 + 8.0) - 0.5) * 0.6;
+        var meadow = mix(vec3(0.035, 0.062, 0.016), vec3(0.1, 0.09, 0.033), clamp(m1 * 0.5 + m2 * 0.3 + m4 * 0.3 + m5 * 0.25 + (m6 - 0.5) * 0.3 * near - 0.2, 0.0, 1.0));
+        meadow *= 1.0 + blades * near;
         let woods_floor = mix(vec3(0.022, 0.03, 0.012), vec3(0.035, 0.03, 0.018), m2);
         let bare = mix(vec3(0.09, 0.08, 0.06), vec3(0.13, 0.12, 0.10), m2);
         let rock = mix(vec3(0.10, 0.10, 0.095), vec3(0.17, 0.16, 0.15), m3);
@@ -108,7 +112,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let wobble = (m2 - 0.5) * 300.0 + (m3 - 0.5) * 90.0;
         let cap = smoothstep(u.snow_line_m - 100.0, u.snow_line_m + 150.0, h + wobble);
         let firn = smoothstep(u.firn_m, u.firn_m + 250.0, h + wobble) * smoothstep(0.45, 0.65, m2);
-        let m = max(u.s.snow, max(cap, firn)) * smoothstep(u.s.slope_lo - 0.15, u.s.slope_hi, n);
+        // The cover at the camera holds where the air gives snow: from a little under the snow line up (a valley below it stays green).
+        let cover = u.s.snow * smoothstep(u.snow_line_m - 250.0, u.snow_line_m + 50.0, h + wobble);
+        let m = max(cover, max(cap, firn)) * smoothstep(u.s.slope_lo - 0.15, u.s.slope_hi, n);
         // Wet grass and forest litter darken but stay rough; rock and mud gloss.
         let wet = u.s.wet * (1.0 - m);
         c *= 1.0 - u.s.wet_darken * wet;

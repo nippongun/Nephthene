@@ -1,0 +1,114 @@
+{
+  "args": [
+    "--hour",
+    "14.0",
+    "--without",
+    "ground_fog",
+    "--set",
+    "clouds.render_scale=1.0",
+    "--set",
+    "clouds.update_div=1",
+    "--set",
+    "shafts.veil_shade=1.0",
+    "--set",
+    "shafts.veil_shade_ground=1.0",
+    "--set",
+    "storms.authored=[{\"name\":\"s\",\"kind\":\"cell\",\"bearing_deg\":266.8,\"dist_m\":7740,\"born_hour\":12.5,\"base_m\":3400}]",
+    "--set",
+    "storms.force=\"s\"",
+    "--set",
+    "storms.fx.flash_rate_per_s=0.3",
+    "--set",
+    "rain.wet_up_per_s=0.5",
+    "--set",
+    "rain.light_gain=1.6",
+    "--set",
+    "rain.streak_alpha=0.5",
+    "--set",
+    "storms.fx.cg_frac=0.9",
+    "--set",
+    "storms.lightning.max_live=3"
+  ],
+  "duration_s": 8,
+  "fps": 30,
+  "every": 4,
+  "settle": 240,
+  "size": [
+    1920,
+    1080
+  ],
+  "camera": [
+    {
+      "t": 0,
+      "pos": [
+        6000,
+        45,
+        -4300
+      ],
+      "agl": true,
+      "look_at": [
+        -2700,
+        1500,
+        -4900
+      ],
+      "fov_deg": 55
+    },
+    {
+      "t": 5,
+      "pos": [
+        5900,
+        4,
+        -4350
+      ],
+      "agl": true,
+      "look_at": [
+        -2700,
+        1150,
+        -4800
+      ],
+      "fov_deg": 55
+    },
+    {
+      "t": 8,
+      "pos": [
+        5880,
+        4,
+        -4360
+      ],
+      "agl": true,
+      "look_at": [
+        -2700,
+        1100,
+        -4600
+      ],
+      "fov_deg": 55
+    }
+  ],
+  "weather": [
+    {
+      "t": 0,
+      "set": {
+        "hour": 14.0,
+        "rain.force": 0.0
+      }
+    },
+    {
+      "t": 3,
+      "set": {
+        "rain.force": 0.0
+      }
+    },
+    {
+      "t": 5.5,
+      "set": {
+        "rain.force": 0.9
+      }
+    },
+    {
+      "t": 8,
+      "set": {
+        "hour": 14.25
+      }
+    }
+  ]
+}
