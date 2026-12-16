@@ -33,7 +33,7 @@ struct Shaft {
     top_fade_m: f32, veil_soft: f32, veil_warp: f32, veil_rvar: f32,
     veil_xz_m: f32, veil_y_m: f32, veil_flare: f32, veil_dens_lo: f32,
     veil_gap: f32, veil_lean: f32, veil_shade: f32, veil_shade_ground: f32,
-    veil_sigma: f32, legacy_cells: f32,
+    veil_sigma: f32, legacy_cells: f32, legacy_field: f32, field_top_m: f32,
 }
 
 @group(1) @binding(0) var<uniform> u: Clouds;
@@ -198,13 +198,28 @@ fn main(in: FullscreenVertexOutput) -> Out {
         let precip = max(select(map_at(p.xz).g, u.precip_override, u.precip_override >= 0.0), storm);
         if precip <= sh.precip_lo { continue; }
         let in_storm = storm > sh.precip_lo;
-        let cloud = select(saturate(density(xz0, base_y + 0.08 * thick, 0.08)), storm_cloud, in_storm);
+        // Field rain (the map's and the orographic tile's precip under ordinary cloud) hangs in veils too: translucent (veil_sigma), shaded under its cloud
+        // (veil_shade), its cloud gate read at the veils' warped point so the sides fray and wander with height. No lattice: the cloud itself shapes the shafts
+        // (a lattice x a cumulus gate leaves almost nothing). `legacy_field`: the old opaque sheet cut flat at the base.
+        let field = !in_storm && sh.legacy_field <= 0.5;
+        if field && !vn_done {
+            vn = textureSampleLevel(base_tex, noise_sampler, vec3(xz0.x + u.wind.x, p.y, xz0.y + u.wind.y) / vec3(sh.veil_xz_m, sh.veil_y_m, sh.veil_xz_m), 0.0).gba - vec3(0.5);
+        }
+        // ponytail: the field warp borrows the storm lattice spacing (cell_m) as its length, so cell_m 0 also stops field fraying; lift a
+        // field_warp_m knob if the two need to differ.
+        let xzc = xz0 + select(vec2(0.0), vn.xy * sh.veil_warp * sh.cell_m, field);
+        let cloud = select(saturate(density(xzc, base_y + 0.08 * thick, 0.08)), storm_cloud, in_storm);
         let streak = textureSampleLevel(base_tex, noise_sampler, vec3(xz0.x + u.wind.x, p.y, xz0.y + u.wind.y) / vec3(sh.xz_m, sh.y_m, sh.xz_m), 0.0).r;
         var dens = shaft_density(precip, cloud, streak, hf) * smoothstep(sh.near_m, sh.fade_m, t);
         if sh.top_fade_m > 0.0 { dens *= smoothstep(0.0, sh.top_fade_m, base_y - p.y); }
+        // A field veil fades in below the base over field_top_m, varied by the noise, so its top is ragged and soft where the cloud above is thin or hazed
+        // out (a veil starting full at the base plane reads as a flat cut); vn.z (-0.5..0.5) makes the length 0.5..1.5 x. ponytail: that range is
+        // the noise's own; scale vn.z by a knob if the tops need more or less variety.
+        if field && sh.field_top_m > 0.0 { dens *= smoothstep(0.0, sh.field_top_m * (1.0 + vn.z), base_y - p.y); }
         if dens <= 0.0 { continue; }
-        // A storm veil is translucent (veil_sigma); shafts.sigma would make any soft profile opaque within metres of its edge: a hard silhouette.
-        let sig = select(sh.sigma, sh.veil_sigma, veils && in_storm);
+        // A veil (storm or field) is translucent (veil_sigma); shafts.sigma would make any soft profile opaque within metres of its edge: a hard silhouette.
+        let veil = (veils && in_storm) || field;
+        let sig = select(sh.sigma, sh.veil_sigma, veil);
         let dod = dens * sig * dt;
         if sh.front_od <= 0.0 {
             if t_front < 0.0 { t_front = t; }
@@ -225,8 +240,8 @@ fn main(in: FullscreenVertexOutput) -> Out {
             sun = u.sun_color * atmo_transmittance(R + max(p.y, 0.0), u.sun_dir.y) * tcl * phase(u, cs, 1.0) * u.light_gain;
         }
         var s = sh.albedo * (sun + sa);
-        // A storm veil sits under its own cell, which hides the sun and the sky above it: grey, darkest just under the base, where it meets the base's colour.
-        if veils && in_storm { s *= 1.0 - sh.veil_shade * cloud * mix(sh.veil_shade_ground, 1.0, clamp(hf, 0.0, 1.0)); }
+        // A veil sits under its own cell or cloud, which hides the sun and the sky above it: grey, darkest just under the base, where it meets the base's colour.
+        if veil { s *= 1.0 - sh.veil_shade * cloud * mix(sh.veil_shade_ground, 1.0, clamp(hf, 0.0, 1.0)); }
         let ts = exp(-dod);
         lum += tr * (s - s * ts);
         wsum += tr;

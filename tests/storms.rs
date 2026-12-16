@@ -1,7 +1,8 @@
 //! Storm rain gates (headless; every shot is the `sky` example in `--shot` mode). Manual: `cargo test --release --test storms --
 //! --ignored --nocapture --test-threads=1`. Metrics print before asserting; every threshold is a budget with a stated reason.
 //! G25 reads the storm's rain at the camera (the `STORMHERE` line); G26 reads the rain shafts under a cell 8 km west (pixels);
-//! G32 counts the saturated white strip on the horizon under distant storm cells (pixels); G86 measures how hard the shafts' sides are (pixels).
+//! G32 counts the saturated white strip on the horizon under distant storm cells (pixels); G86 measures how hard the shafts' sides are (pixels);
+//! G90 the same under ordinary (field) cloud, no storm.
 mod common;
 use common::*;
 use image::RgbImage;
@@ -149,6 +150,36 @@ fn g86_storm_shafts_have_soft_sides() {
     if step >= G86_BUDGET { f.push(format!("{step:.2} >= {G86_BUDGET}: the shafts have hard vertical sides (boxes)")); }
     if red < G86_BUDGET { f.push(format!("red arm {red:.2} < {G86_BUDGET}: the gate does not see the #43 boxes")); }
     finish("G86", f);
+}
+
+/// G90 scene: rain under ordinary (field) cloud, no storm: preset fair_cumulus, 15 h, storms left out, the built-in map's rain blob centred 13 km west of
+/// the camera (`map.default_blob` [0.435, 0.5, 0.06] of the 200 km map: radius 12 km) at `default_precip` 3, so the precip is full (clamped) from 5 to 21 km
+/// west, falls to 0 over the next 4 km and the camera stays dry; the cumulus there rain, seen from 5 to 15 km. Pose `storm_west` (G86's framing, so G86's
+/// row band holds), 200 settle frames. Metric and region: G86's (`g86_sides`, off = `clouds.shaft_scale=0`). Budget 16 levels, G86's reason: a soft side
+/// changes by at most about one visible step (4 levels) per pixel, 16 over the 4 px; an opaque sheet (`shafts.sigma`, 60 m e-folding) cut by the cloud
+/// reaches its contrast in one or two pixels. Red arm: `shafts.legacy_field=true` (the old opaque field sheet, flat-topped hard-edged boxes under the
+/// cloud; pixel-identical to main 50e99aa) must exceed the budget. The flat-top share is printed, not gated (G86's reason).
+fn g90_shot(label: &str, extra: &[&str]) -> RgbImage {
+    let mut args = vec!["--preset", "fair_cumulus", "--without", "storms", "--hour", "15.0", "--settle", "200", "--timeout", "900",
+                        "--set", "map.default_precip=3", "--set", "map.default_blob=[0.435,0.5,0.06]"];
+    for s in extra { args.extend(["--set", *s]); }
+    let (dir, _) = shoot_log(label, "storm_west", &args);
+    read(&dir, "storm_west")
+}
+
+#[test]
+#[ignore = "manual gate"]
+fn g90_field_rain_shafts_have_soft_sides() {
+    let off = g90_shot("g90_off", &["clouds.shaft_scale=0"]);
+    let (step, n, px, flat) = g86_sides(&g90_shot("g90_on", &[]), &off);
+    let (red, rn, rpx, rflat) = g86_sides(&g90_shot("g90_red", &["shafts.legacy_field=true"]), &off);
+    println!("G90 mean side step (D 3 px in - 1 px out): on {step:.2} levels over {n} sides ({px} shaft px, flat-top share {flat:.3}), budget < {G86_BUDGET}");
+    println!("G90 red arm (shafts.legacy_field true): {red:.2} levels over {rn} sides ({rpx} shaft px, flat-top share {rflat:.3}), must be >= {G86_BUDGET}");
+    let mut f = vec![];
+    if n == 0 { f.push("no shaft sides: the field cloud draws no shafts".to_string()); }
+    if step >= G86_BUDGET { f.push(format!("{step:.2} >= {G86_BUDGET}: the field shafts have hard vertical sides (boxes)")); }
+    if red < G86_BUDGET { f.push(format!("red arm {red:.2} < {G86_BUDGET}: the gate does not see the opaque field boxes")); }
+    finish("G90", f);
 }
 
 /// G32: no white strip on the horizon under distant storm cells. Scene: the default weather at 17.5 h (the storm in it sits at the
