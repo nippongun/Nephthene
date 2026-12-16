@@ -342,7 +342,9 @@ pub struct Clouds {
     pub enabled: bool,
     /// Replace the map's coverage everywhere (0..1); None = the map.
     pub coverage_override: Option<f32>,
-    /// Probe output instead of the look: 0 off, 1 exposed max channel, 2 direct light, 3 sky ambient, 4 cloud alpha, 5 cloud depth, 6 altitude where the transmittance first falls to 0.5 (0 the layer's base, 1 its top; 0 where it never does).
+    /// Probe output instead of the look: 0 off, 1 exposed max channel, 2 direct light, 3 sky ambient, 4 cloud alpha, 5 cloud depth, 6 altitude where the transmittance first falls to 0.5 (0 the layer's base, 1 its top; 0 where it never does),
+    /// 7 terrain contact: the shell density of the last sample before the ray entered the terrain (0 where it never does), 8 cloud alpha
+    /// as 4 but drawn over the terrain too (near 0 on bare ground, a faint floor of about 0.006 linear; 4 shows the terrain where there is no cloud). 7 and 8 cover the terrain.
     pub debug_view: u32,
     /// Print GPU pass timings every 60 frames (needs TIMESTAMP_QUERY): PASSMS and FOGMS. Their readback blocks the CPU each frame, and on
     /// Metal a span runs from the frame's start to the pass's end (see src/timing.rs); measure cost with frame_timing.
@@ -386,6 +388,13 @@ pub struct Clouds {
     /// footprint shrinks linearly up and down from the reference level, so the walls lean into domes and bowls; the reference level
     /// itself is untouched, so the vertical cloud fraction stays the coverage. Off by default (untuned).
     pub column_taper: f32,
+    /// Terrain lifts the cloud base: where the ground (the height grid) rises above `bottom_m`, the layer's local base is `bottom_m` +
+    /// this x (ground - `bottom_m`), and the cloud type's profile restarts from there, so cloud climbs a slope and caps a crest instead of
+    /// the rock cutting a flat layer. 0 = off (the flat layer), 1 = the base sits on the ground. Untuned; off keeps the look.
+    pub terrain_lift: f32,
+    /// Soft skirt: cloud density fades to 0 over this height (m) above the ground, so cloud meeting a slope touches it instead of ending
+    /// in a hard cut where the march enters the rock. 0 = off. Untuned; off keeps the look.
+    pub terrain_skirt_m: f32,
     /// Look constants that were shader literals.
     pub look: CloudLook,
     /// Fewer march steps and less detail toward the screen edges (off by default).
@@ -412,6 +421,7 @@ impl Default for Clouds {
             render_scale: 0.5, temporal_alpha: 0.1, shadow_res: 512, shadow_half_m: 10000.0, shadow_samples: 10, shadow_every: 4, shadow_strength: 1.0,
             shadow_step_m: 120.0, shadow_samples_max: 48, shadow_blend: true, shadow_soft_px: 1.0, shadow_far_m: 0.0, shadow_far_res: 512, shadow_far_every: 8, shadow_far_direct: 0.8, shadow_far_blend: 0.2, shadow_far_full_res: false, update_div: 4, tower_depth_m: vec![], background: None, shaft_scale: 1.0,
             enabled: true, coverage_override: None, debug_view: 0, pass_timing: false, frame_timing: false, air_guard: true, over_terrain: true, depth_nearest: true, storm_step_opacity: true, skip_empty: true, light_mean_erode: false, column_cover: false, column_taper: 0.0,
+            terrain_lift: 0.0, terrain_skirt_m: 0.0,
             look: CloudLook::default(), edge_lod: EdgeLod::default(), far_lod: FarLod::default(), formation: Formation::default(), poster: Poster::default(), high: HighLayer::default(), layer_cycle: LayerCycle::default(), noise: CloudNoise::default(),
         }
     }
@@ -1044,6 +1054,9 @@ pub struct OroCfg {
     /// Weight of the tile's cloud source added to the map's cloud type, so terrain-forced convection grows tall and not only dense
     /// (the tower depth curve is keyed on type). 0 = the map's type alone (the red arm, and today's behaviour). UNTUNED.
     pub type_weight: f32,
+    /// Lee drying (foehn gap): the combined cover is multiplied by 1 - this x the tile's descent (the sinking air's rate past a crest,
+    /// 0..1), so the lee clears while the windward cap stays. 0 = off (today's behaviour, the red arm). UNTUNED.
+    pub lee_dry: f32,
     /// The tile: cells per side and cell size (m), centred on the camera.
     pub tile_px: u32, pub cell_m: f32,
     /// Rebake when the camera is over `rebake_m` from the tile centre, the mean wind turns over `rebake_deg` or changes speed by over
@@ -1052,7 +1065,7 @@ pub struct OroCfg {
 }
 impl Default for OroCfg {
     fn default() -> Self {
-        OroCfg { enabled: false, gain: 1.0, n_moist: 0.005, h_w: 2500.0, tau_c: 1000.0, tau_f: 1000.0, full_mm_h: 7.6, lcl_m_per_k: 125.0, fetch_m: 25600.0, tile_base: false, cover_weight: 1.0, type_weight: 0.0,
+        OroCfg { enabled: false, gain: 1.0, n_moist: 0.005, h_w: 2500.0, tau_c: 1000.0, tau_f: 1000.0, full_mm_h: 7.6, lcl_m_per_k: 125.0, fetch_m: 25600.0, tile_base: false, cover_weight: 1.0, type_weight: 0.0, lee_dry: 0.0,
             tile_px: 128, cell_m: 200.0, rebake_m: 3200.0, rebake_deg: 22.5, rebake_frac: 0.2, rebake_k: 2.0 }
     }
 }

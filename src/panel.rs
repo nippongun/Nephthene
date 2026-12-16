@@ -541,7 +541,7 @@ fn refresh_ui(
             Txt::Air => { let a = &wx.air; format!("air {:.1} C   dew {:.1} C   rh {:.2}   freezing {:.0} m   {}", a.temp_c, a.dew_c, a.rh, a.freezing_m, c::precip_word(a.precip_kind)) }
             Txt::Climate => { let k = &wx.climate_here; format!("climate {:+.1} K   humidity {:+.2}   snow {:.2}   ground wet {:.2}", k.temp_k, k.humidity, k.snow, k.wetness) }
             Txt::Oro => match oro.as_ref().and_then(|o| o.tile.as_ref()) {
-                Some(t) => { let [pr, cv] = t.sample(p.x, p.z); format!("terrain uplift: precip {pr:.2}   cover {cv:.2}") }
+                Some(t) => { let [pr, cv, dn] = t.sample(p.x, p.z); format!("terrain uplift: precip {pr:.2}   cover {cv:.2}   descent {dn:.2}") }
                 None => "terrain uplift: off".into(),
             },
             Txt::Rain => match rain.as_ref() {

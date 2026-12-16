@@ -28,8 +28,9 @@ impl Default for OroParams {
     fn default() -> Self { Self { cell_m: 16.0, wind: [10.0, 0.0], gain: 1.0, n_moist: 0.005, h_w: 2500.0, tau_c: 8.0, tau_f: 8.0 } }
 }
 
-/// Precip and cloud-water fields, same layout as the input heights. Both >= 0.
-pub struct OroOut { pub precip: Vec<f32>, pub cloud: Vec<f32> }
+/// Precip and cloud-water fields, same layout as the input heights, both >= 0; and the descent: the forced uplift term
+/// Cw i sigma h^ / (1 - i m Hw) before the condensation and fallout delays, negated and clipped at 0 (where the air sinks).
+pub struct OroOut { pub precip: Vec<f32>, pub cloud: Vec<f32>, pub descent: Vec<f32> }
 
 type C = [f64; 2];
 fn mul(a: C, b: C) -> C { [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]] }
@@ -86,12 +87,13 @@ pub fn compute(h: &[f32], w: usize, hn: usize, p: &OroParams) -> OroOut {
     let dk = std::f64::consts::TAU / (n as f64 * p.cell_m as f64);
     let freq = |i: usize| if i <= n / 2 { i as f64 } else { i as f64 - n as f64 } * dk;
     let mut cloud = a.clone();
+    let mut lift = a.clone();
     for r in 0..n { for c in 0..n {
         let (k, l) = (freq(c), freq(r));
         let sigma = u * k + v * l;
         let i = r * n + c;
         let kk = k * k + l * l;
-        if sigma.abs() < 1e-12 || kk == 0.0 { a[i] = [0.0; 2]; cloud[i] = [0.0; 2]; continue; }
+        if sigma.abs() < 1e-12 || kk == 0.0 { a[i] = [0.0; 2]; cloud[i] = [0.0; 2]; lift[i] = [0.0; 2]; continue; }
         // 1 - i m Hw
         let d1 = if sigma * sigma < nm * nm {
             let m = sigma.signum() * ((nm * nm - sigma * sigma) * kk / (sigma * sigma)).sqrt();
@@ -101,15 +103,17 @@ pub fn compute(h: &[f32], w: usize, hn: usize, p: &OroParams) -> OroOut {
             [1.0 + s * hw, 0.0]
         };
         let num = mul([0.0, gain * sigma], a[i]);
+        lift[i] = div(num, d1);
         let base = div(num, mul(d1, [1.0, sigma * tc]));
         cloud[i] = base;
         a[i] = div(base, [1.0, sigma * tf]);
     } }
     fft2(&mut a, n, true);
     fft2(&mut cloud, n, true);
+    fft2(&mut lift, n, true);
     let s = 1.0 / (n * n) as f64;
-    let pick = |f: &[C]| -> Vec<f32> { (0..w * hn).map(|i| (f[(i / w) * n + i % w][0] * s).max(0.0) as f32).collect() };
-    OroOut { precip: pick(&a), cloud: pick(&cloud) }
+    let pick = |f: &[C], sign: f64| -> Vec<f32> { (0..w * hn).map(|i| (sign * f[(i / w) * n + i % w][0] * s).max(0.0) as f32).collect() };
+    OroOut { precip: pick(&a, 1.0), cloud: pick(&cloud, 1.0), descent: pick(&lift, -1.0) }
 }
 
 /// Uplift sensitivity Cw (kg/m^3) of surface air at `temp_c` (deg C) under the environmental lapse rate `lapse_k_per_km` (Smith &
@@ -134,17 +138,17 @@ pub fn uplift_sensitivity(temp_c: f32, lapse_k_per_km: f32) -> f32 {
 }
 
 /// A baked orographic tile, fixed to the terrain: `n` x `n` cells of `cell_m` from (`min_x`, `max_z`) (rows north to south, cell
-/// centres like the weather map's texels) with precipitation and cover 0..1, and the camera centre, mean wind and air (temperature and dew
-/// point at `air.ref_alt_m`) it was baked for.
+/// centres like the weather map's texels) with precipitation, cover and descent (the sinking air's rate, [`OroOut::descent`]) 0..1, and
+/// the camera centre, mean wind and air (temperature and dew point at `air.ref_alt_m`) it was baked for.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Tile { pub min_x: f32, pub max_z: f32, pub cell_m: f32, pub n: u32, pub precip: Vec<f32>, pub cover: Vec<f32>, pub centre: [f32; 2], pub wind: [f32; 2], pub temp_c: f32, pub dew_c: f32 }
+pub struct Tile { pub min_x: f32, pub max_z: f32, pub cell_m: f32, pub n: u32, pub precip: Vec<f32>, pub cover: Vec<f32>, pub descent: Vec<f32>, pub centre: [f32; 2], pub wind: [f32; 2], pub temp_c: f32, pub dew_c: f32 }
 
 /// Bake the tile centred on world `centre` (snapped to whole cells) over ground `g`, for the mean wind `wind_xz` (m/s, world XZ, the
 /// direction the air moves) and the air at `air.ref_alt_m` (temperature `temp_c`, dew point `dew_c`). Each cell's air is lifted from
 /// the lowest ground upwind of it within `fetch_m` and condenses only above its lifting condensation level, `lcl_m_per_k` x the dew
 /// point spread at that base (Espy), so the terrain is clipped at that height per cell; `tile_base` (red arm) lifts every cell from the
-/// tile's lowest ground instead. Cw is the air's at the tile's lowest ground. Precipitation (kg/m^2/s x 3600 = mm/h) and the cloud
-/// source rate map to 0..1 by `full_mm_h`.
+/// tile's lowest ground instead. Cw is the air's at the tile's lowest ground. Precipitation (kg/m^2/s x 3600 = mm/h), the cloud
+/// source rate and the descent map to 0..1 by `full_mm_h`.
 pub fn bake<G: Ground + ?Sized>(c: &OroCfg, air: &AirCfg, g: &G, centre: [f32; 2], wind_xz: [f32; 2], temp_c: f32, dew_c: f32) -> Tile {
     let n = c.tile_px.max(2);
     let snap = |v: f32| (v / c.cell_m).round() * c.cell_m;
@@ -175,14 +179,15 @@ pub fn bake<G: Ground + ?Sized>(c: &OroCfg, air: &AirCfg, g: &G, centre: [f32; 2
     let out = compute(&lifted, n as usize, n as usize, &p);
     // ponytail: the floor only guards a zero `full_mm_h`.
     let unit = |v: &f32| (v * 3600.0 / c.full_mm_h.max(1e-6)).min(1.0);
-    Tile { min_x, max_z, cell_m: c.cell_m, n, precip: out.precip.iter().map(unit).collect(), cover: out.cloud.iter().map(unit).collect(), centre, wind: wind_xz, temp_c, dew_c }
+    Tile { min_x, max_z, cell_m: c.cell_m, n, precip: out.precip.iter().map(unit).collect(), cover: out.cloud.iter().map(unit).collect(),
+        descent: out.descent.iter().map(unit).collect(), centre, wind: wind_xz, temp_c, dew_c }
 }
 
 impl Tile {
-    /// [precip, cover] 0..1 at world (x, z): bilinear inside the tile, nothing outside it.
-    pub fn sample(&self, x: f32, z: f32) -> [f32; 2] {
+    /// [precip, cover, descent] 0..1 at world (x, z): bilinear inside the tile, nothing outside it.
+    pub fn sample(&self, x: f32, z: f32) -> [f32; 3] {
         let size = self.n as f32 * self.cell_m;
-        if x < self.min_x || x > self.min_x + size || z > self.max_z || z < self.max_z - size { return [0.0; 2]; }
+        if x < self.min_x || x > self.min_x + size || z > self.max_z || z < self.max_z - size { return [0.0; 3]; }
         let (x0, x1, tx) = texel_axis((x - self.min_x) / self.cell_m - 0.5, self.n, false);
         let (z0, z1, tz) = texel_axis((self.max_z - z) / self.cell_m - 0.5, self.n, false);
         let read = |f: &[f32]| {
@@ -190,7 +195,7 @@ impl Tile {
             let (a, b) = (at(x0, z0) + (at(x1, z0) - at(x0, z0)) * tx, at(x0, z1) + (at(x1, z1) - at(x0, z1)) * tx);
             a + (b - a) * tz
         };
-        [read(&self.precip), read(&self.cover)]
+        [read(&self.precip), read(&self.cover), read(&self.descent)]
     }
 
     /// Whether the tile no longer fits: the camera `centre` is over `rebake_m` from the tile's, the mean wind has turned over
@@ -204,17 +209,20 @@ impl Tile {
             || (dew_c - self.dew_c).abs() > c.rebake_k
     }
 
-    /// The tile as RGBA8, rows north to south (R cover, G precip, B 0, A 255): the layout the cloud shader reads (`map_sample`).
+    /// The tile as RGBA8, rows north to south (R cover, G precip, B descent, A 255): the layout the cloud shader reads (`map_sample`).
     pub fn rgba8(&self) -> Vec<u8> {
         let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        self.cover.iter().zip(&self.precip).flat_map(|(&c, &p)| [b(c), b(p), 0, 255]).collect()
+        self.cover.iter().zip(&self.precip).zip(&self.descent).flat_map(|((&c, &p), &d)| [b(c), b(p), b(d), 255]).collect()
     }
 }
 
-/// The weather at a place with the terrain's share `oro` ([precip, cover] from [`Tile::sample`]): precipitation is the larger of the
-/// map's and the tile's, cover the map's plus `cover_weight` x the tile's (at most 1).
-pub fn combine(c: &OroCfg, map: Local, oro: [f32; 2]) -> Local {
-    Local { precip: map.precip.max(oro[0]), coverage: (map.coverage + c.cover_weight * oro[1]).min(1.0), ..map }
+/// The weather at a place with the terrain's share `oro` ([precip, cover, descent] from [`Tile::sample`]): precipitation is the larger
+/// of the map's and the tile's, cover the map's plus `cover_weight` x the tile's (at most 1). With `lee_dry` (0 = off) the cover and
+/// the tile's precipitation are multiplied by 1 - `lee_dry` x the descent: sinking air warms and dries, so the lee clears (the foehn
+/// gap) and the rain the fallout delays carry over the crest evaporates there.
+pub fn combine(c: &OroCfg, map: Local, oro: [f32; 3]) -> Local {
+    let dry = if c.lee_dry > 0.0 { (1.0 - c.lee_dry * oro[2]).clamp(0.0, 1.0) } else { 1.0 };
+    Local { precip: map.precip.max(oro[0] * dry), coverage: (map.coverage + c.cover_weight * oro[1]).min(1.0) * dry, ..map }
 }
 
 #[cfg(test)]
@@ -323,15 +331,48 @@ mod tests {
         assert!(!ok(&OroCfg { gain: 0.0, ..OroCfg::default() }), "red arm (gain 0) passes: the gate cannot fail");
     }
 
+    // Gate: the air sinks past the crest (the foehn side) and only there. A 10 m/s wind at 10 C over the 1 km ridge, saturated air.
+    // Budgets: 3 km downwind the descent reaches at least 0.1 (a tenth of the scale `full_mm_h` maps to 1, a cleared tenth of the cover
+    // at lee_dry 1) and 3 km upwind it is at most 1e-3 (the FFT's f32 noise, as the LCL gate): the windward slope never dries. With
+    // `lee_dry` 1 the cover and the precipitation 3 km downwind of the crest are at most 0.9 x what they are without drying (the same
+    // tenth: the rain the fallout delays carry over the crest evaporates in the sinking air), and 3 km upwind both are unchanged. Both
+    // tile axes run (a westerly over a north-south ridge, a southerly over an east-west one): a flipped axis dries the windward side and
+    // fails. Red arm `lee_dry` 0: the lee keeps its cover and rain (no foehn gap).
+    #[test]
+    fn the_lee_dries_where_the_air_sinks() {
+        let map = Local { coverage: 0.5, precip: 0.0, dust: 0.0 };
+        // (descent upwind, downwind, weather upwind, downwind) 3 km from the crest.
+        let side = |c: &OroCfg, ew: bool| {
+            let t = bake(c, &AirCfg::default(), &ridge_grid(ew), [0.0, 0.0], if ew { [0.0, 10.0] } else { [10.0, 0.0] }, 10.0, 10.0);
+            let at = |k: f32| { let [x, z] = if ew { [0.0, k] } else { [k, 0.0] }; t.sample(x, z) };
+            let (up, down) = (at(-3000.0), at(3000.0));
+            (up[2], down[2], combine(c, map, up), combine(c, map, down))
+        };
+        let dry = OroCfg { lee_dry: 1.0, ..OroCfg::default() };
+        let ok = |c: &OroCfg, ew: bool| {
+            let ((up, down, a, b), (.., wa, wb)) = (side(c, ew), side(&OroCfg::default(), ew));
+            down >= 0.1 && up <= 1e-3 && b.coverage <= 0.9 * wb.coverage && b.precip <= 0.9 * wb.precip && a == wa
+        };
+        for ew in [false, true] {
+            let ((up, down, a, b), (.., wa, wb)) = (side(&dry, ew), side(&OroCfg::default(), ew));
+            println!("{}: descent 3 km upwind {up:.4}, downwind {down:.3}; upwind cover {:.3} precip {:.3} (undried {:.3}, {:.3}); downwind cover {:.3} precip {:.3} (undried {:.3}, {:.3}) (budget descent downwind >= 0.1, upwind <= 0.001; downwind <= 0.9x undried, upwind unchanged)",
+                if ew { "southerly over an east-west ridge" } else { "westerly over a north-south ridge" }, a.coverage, a.precip, wa.coverage, wa.precip, b.coverage, b.precip, wb.coverage, wb.precip);
+            assert!(ok(&dry, ew), "the air must sink, and the cover and the rain clear, on the lee only");
+            assert!(!ok(&OroCfg::default(), ew), "red arm (lee_dry 0) passes: the gate cannot fail");
+        }
+    }
+
     #[test]
     fn tiles_combine_sample_and_go_stale() {
         let c = OroCfg::default();
         let t = bake(&c, &AirCfg::default(), &ridge_grid(false), [0.0, 0.0], [10.0, 0.0], 10.0, 10.0);
-        assert_eq!(t.sample(1.0e5, 0.0), [0.0, 0.0], "outside the tile adds nothing");
+        assert_eq!(t.sample(1.0e5, 0.0), [0.0, 0.0, 0.0], "outside the tile adds nothing");
         let m = Local { coverage: 0.8, precip: 0.6, dust: 0.2 };
-        let k = combine(&c, m, [0.3, 0.5]);
+        let k = combine(&c, m, [0.3, 0.5, 0.0]);
         assert_eq!((k.precip, k.coverage, k.dust), (0.6, 1.0, 0.2));
-        assert_eq!(combine(&c, m, [0.9, 0.0]).precip, 0.9);
+        assert_eq!(combine(&c, m, [0.9, 0.0, 0.0]).precip, 0.9);
+        assert_eq!(combine(&c, m, [0.0, 0.0, 1.0]).coverage, 0.8, "lee_dry 0 (default): descent changes nothing");
+        assert_eq!(combine(&OroCfg { lee_dry: 0.5, ..c.clone() }, m, [0.0, 0.0, 1.0]).coverage, 0.4, "half the cover dried");
         assert!(!t.stale(&c, [100.0, 0.0], [10.0, 0.0], 10.5, 10.0), "small moves keep the tile");
         assert!(t.stale(&c, [c.rebake_m + 1.0, 0.0], [10.0, 0.0], 10.0, 10.0), "camera moved");
         assert!(t.stale(&c, [0.0, 0.0], [0.0, 10.0], 10.0, 10.0), "wind turned 90 deg");
@@ -342,8 +383,8 @@ mod tests {
 
     #[test]
     fn tile_bytes_are_cover_then_precip() {
-        let t = Tile { min_x: 0.0, max_z: 0.0, cell_m: 1.0, n: 2, precip: vec![0.0, 1.0, 0.5, 0.2], cover: vec![1.0, 0.0, 0.25, 2.0], centre: [0.0; 2], wind: [0.0; 2], temp_c: 0.0, dew_c: 0.0 };
-        assert_eq!(t.rgba8(), vec![255, 0, 0, 255, 0, 255, 0, 255, 64, 128, 0, 255, 255, 51, 0, 255]);
+        let t = Tile { min_x: 0.0, max_z: 0.0, cell_m: 1.0, n: 2, precip: vec![0.0, 1.0, 0.5, 0.2], cover: vec![1.0, 0.0, 0.25, 2.0], descent: vec![0.0, 0.5, 1.0, 0.0], centre: [0.0; 2], wind: [0.0; 2], temp_c: 0.0, dew_c: 0.0 };
+        assert_eq!(t.rgba8(), vec![255, 0, 0, 255, 0, 255, 128, 255, 64, 128, 255, 255, 255, 51, 0, 255]);
     }
 
     // Gate: cloud needs the lifting condensation level. Air with a 10 K dew point spread at the ground saturates only 1250 m up (Espy:

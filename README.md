@@ -32,7 +32,7 @@
 - ⛈️ **Storms**: cells with a lifecycle that drift with the wind, bring rain shafts and darken the sky. A "Storm now" button calls one up.
 - ⚡ **Lightning**: branched channels and return strokes. A flash lights the scene, and `LightningStrike` and `Thunder` messages go to your game.
 - 🌡️ **Air and climate**: a temperature field (sun, season, cloud cover) with humidity, a freezing level and a snow line. A paintable climate map sets what each place is like.
-- ⛰️ **Orographic weather**: wind over terrain makes rain and cloud (Smith and Barstad 2004).
+- ⛰️ **Orographic weather**: wind over terrain makes rain and cloud (Smith and Barstad 2004). Opt-in: clouds climb the windward slope and touch it, and the lee clears in a foehn gap.
 - 🗺️ **A weather map**: paint coverage and precipitation into a PNG. The map moves with the wind and wraps around.
 - 🌬️ **Wind and audio**: wind with gusts, plus a mapping from weather to wind and rain sound levels for your audio code.
 - 🎛️ **A weather panel**: a mouse-driven panel to change any of it live.
@@ -198,7 +198,7 @@ All of these are headless. Run each with `cargo test --release --test <suite> --
 | `rays_room`, `glass`, `indoor_air` | G41-G43: indoor scenes, the sun next to opaque walls, glass |
 | `shelter` | G28: nothing falls under a roof |
 | `rain_capture` | G83: rain stops under unmarked geometry |
-| `sky_gates`, `weather`, `orographic`, `panel_scroll` | G1-G2, G22, G31, G37: sky, weather map, orographic rain, panel scrolling |
+| `sky_gates`, `weather`, `orographic`, `panel_scroll` | G1-G2, G22, G31, G37, G91, G92: sky, weather map, orographic rain, the lee's foehn gap and cloud touching a slope, panel scrolling |
 | `cost` | ms budgets for each feature switch |
 
 Goldens live in `tests/golden/` (Apple Silicon / Metal). After an approved look change, regenerate them with `NEPHTHENE_UPDATE_GOLDEN=1 cargo test --release --test golden golden_cloud_sky`. The Python metric tools are described in [`tools/README.md`](tools/README.md).

@@ -204,6 +204,12 @@ struct Clouds {
     sky_cone_k: f32,
     // clouds.look.ground_cone_k: the same falloff for the ground bounce, from two points below the sample, 0 = off.
     ground_cone_k: f32,
+    // orographic.lee_dry: the cover and the tile's precipitation are multiplied by 1 - this x the tile's descent (B) in map_sample. 0 = off.
+    oro_dry: f32,
+    // clouds.terrain_lift: share of the ground's rise above the layer's base that lifts the local base; clouds.terrain_skirt_m: the density
+    // fades to 0 over this height above the ground (clouds_march.wesl `density2_shell`). Both 0 = off.
+    terrain_lift: f32,
+    terrain_skirt: f32,
 }
 
 // Storm cells . One StormCell is nephthene_core::storm::pack's 4 vec4 per cell, field for field (a text-pin test, tests/storm_layout.rs, fails when the order here drifts). xz are world metres (the host subtracts the world offset).
@@ -327,7 +333,9 @@ fn shape_cdf(a: f32, b: f32) -> f32 {
 
 // The weather map at world xz (shifted by the world offset), with the orographic tile's share like nephthene_core::orographic::combine:
 // cover = min(1, map + oro_weight x tile cover), precip = max(map, tile), type = map + oro_type x min(1, tile cover) so terrain
-// cloud can grow a tower (the depth curve is keyed on type). The tile is R cover, G precip, and adds nothing outside it.
+// cloud can grow a tower (the depth curve is keyed on type). The tile is R cover, G precip, B descent, and adds nothing outside it.
+// With oro_dry (orographic.lee_dry) the cover and the tile's precip are multiplied by 1 - oro_dry x descent: the sinking air past a
+// crest dries (the foehn gap), as combine does on the CPU.
 fn map_sample(u: Clouds, map_tex: texture_2d<f32>, ms: sampler, oro_tex: texture_2d<f32>, os: sampler, xz: vec2<f32>) -> vec4<f32> {
     let c = u.world_offset + xz;
     let uv = vec2((c.x - u.map_origin.x) / u.map_size.x, (u.map_origin.y - c.y) / u.map_size.y);
@@ -340,6 +348,10 @@ fn map_sample(u: Clouds, map_tex: texture_2d<f32>, ms: sampler, oro_tex: texture
     let ou = vec2(xz.x - u.oro_origin.x, u.oro_origin.y - xz.y) / u.oro_size;
     if any(ou < vec2(0.0)) || any(ou > vec2(1.0)) { return m; }
     let o = textureSampleLevel(oro_tex, os, ou, 0.0);
+    if u.oro_dry > 0.0 {
+        let dry = saturate(1.0 - u.oro_dry * o.b);
+        return vec4(min(m.r + u.oro_weight * o.r, 1.0) * dry, max(m.g, o.g * dry), min(m.b + u.oro_type * o.r, 1.0), m.a);
+    }
     return vec4(min(m.r + u.oro_weight * o.r, 1.0), max(m.g, o.g), min(m.b + u.oro_type * o.r, 1.0), m.a);
 }
 

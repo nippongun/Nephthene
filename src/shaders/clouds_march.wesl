@@ -75,9 +75,25 @@ fn ground_y(xz: vec2<f32>) -> f32 {
 }
 
 fn map_at(xz: vec2<f32>) -> vec4<f32> { return map_sample(u, map_tex, map_sampler, oro_tex, oro_sampler, xz); }
-// (density, density before the detail erosion, cloud type) of the shell.
+// (density, density before the detail erosion, cloud type) of the shell. With clouds.terrain_lift the layer's local base rises with the
+// ground under the sample (base = bottom + terrain_lift x the ground's rise above it), and the height fraction is taken in the layer
+// left above that base, so the cloud type's profile restarts on a slope that rises into the layer: cloud climbs the slope and caps the
+// crest instead of the rock cutting a flat layer. With clouds.terrain_skirt_m the density fades to 0 over that height above the ground,
+// so cloud meeting a slope touches it instead of ending where the march enters the rock. Both off: the shell as before, no ground read.
+// ponytail: `alt` is the altitude on the planet's sphere and the ground is the flat grid's height, as the march's terrain test; they
+// part by the curvature drop (about 30 m at 20 km), small against a skirt. Upgrade: the flat y if a skirt of a few metres is wanted.
 fn density2_shell(xz: vec2<f32>, alt: f32, h: f32, detail: bool, mean_erode: bool, fp: f32) -> vec3<f32> {
-    return density2_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, detail, mean_erode, fp);
+    if u.terrain_lift <= 0.0 && u.terrain_skirt <= 0.0 {
+        return density2_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, h, detail, mean_erode, fp);
+    }
+    let gy = ground_y(xz);
+    let base = u.bottom + u.terrain_lift * max(gy - u.bottom, 0.0);
+    // ponytail: 1 m floors the local layer's depth only to guard the division where the ground reaches the top (the fraction is then
+    // negative or tiny: no cloud); any depth under a step works.
+    let hl = select(h, (alt - base) / max(u.top - base, 1.0), u.terrain_lift > 0.0);
+    let skirt = select(1.0, smoothstep(0.0, u.terrain_skirt, alt - gy), u.terrain_skirt > 0.0);
+    let d = density2_at(u, base_tex, detail_tex, noise_sampler, map_tex, map_sampler, oro_tex, oro_sampler, xz, alt, hl, detail, mean_erode, fp);
+    return vec3(d.xy * skirt, d.z);
 }
 fn density_shell(xz: vec2<f32>, alt: f32, h: f32, detail: bool, mean_erode: bool, fp: f32) -> f32 { return density2_shell(xz, alt, h, detail, mean_erode, fp).x; }
 // ---- Storm cells read from the `storms` uniform (the same few functions live in clouds_shadow.wesl; WGSL cannot pass a uniform
@@ -322,6 +338,10 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     var wt = 0.0;
     // Altitude (m) where the transmittance first falls under 0.5, written only by debug probe 6 (-1: it never does).
     var top_alt = -1.0;
+    // Debug probe 7: the shell density of the last sample taken (0 after a cheap empty one) and, once the ray enters the terrain, that
+    // sample's density (the cloud meeting the rock; -1 = the ray never entered it).
+    var last_d = 0.0;
+    var contact = -1.0;
     var thick = false;
     if has_sh || has_st {
         // Low rays cross the shell obliquely: up to horizon_step_boost x the steps near the horizon so far clouds do not smear into step hatching.
@@ -403,7 +423,7 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
             let foot = t * px_ang;
             let xz = view.world_position.xz + d.xz * t;
             // The ray has entered the terrain: nothing beyond it shows (clouds.over_terrain).
-            if u.over_terrain != 0u && view.world_position.y + d.y * t < ground_y(xz) { break; }
+            if u.over_terrain != 0u && view.world_position.y + d.y * t < ground_y(xz) { contact = last_d; break; }
             let alt = r - R;
             let inside = h >= 0.0 && h <= 1.0;
             // Into the far part: long steps from here, re-jittered over the long step (the near phase would cover only dt of each dt_far),
@@ -412,12 +432,13 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
             if in_far && !far_mode { far_mode = true; dt = dt_far; cheap = false; t = tn + dt_far * jit; continue; }
             if cheap && !in_st {
                 // Density without detail: if any, back up one full step and march properly from there.
-                if inside && density_shell(xz, alt, h, false, false, foot) > 0.0 { cheap = false; empty = 0u; t = max(t - dt, t0); } else { t += dt; } // a 2*dt coarse stride skipped thin layers by altitude, which showed as horizontal bands
+                if inside && density_shell(xz, alt, h, false, false, foot) > 0.0 { cheap = false; empty = 0u; t = max(t - dt, t0); } else { t += dt; last_d = 0.0; } // a 2*dt coarse stride skipped thin layers by altitude, which showed as horizontal bands
                 continue;
             }
             var d2 = vec3(0.0);
             if in_sh && inside { d2 = density2_shell(xz, alt, h, use_detail && (!in_far || u.far_detail > 0.5), false, foot); }
             var dens = d2.x;
+            last_d = d2.x;
             var sv = vec3(0.0);
             if in_st { sv = storm_at(xz, alt, use_detail && t < u.s_detail_m); }
             let storm_dom = sv.x > dens;
@@ -549,6 +570,9 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
         }
         if tr < 0.01 { thick = true; }
     }
+    // ponytail: probes 7 and 8 write a depth of 1 m so the composite draws them over the terrain too (any depth nearer than the scene works).
+    if u.debug == 7u { return MarchOut(vec4(vec3(saturate(contact)), 1.0), 1.0, vec4(0.0)); }
+    if u.debug == 8u && wsum <= 0.0 { return MarchOut(vec4(0.0, 0.0, 0.0, 1.0), 1.0, vec4(0.0)); }
     if wsum <= 0.0 { return none(); }
     let tc = wt / wsum;
     let alpha = select(1.0 - tr, 1.0, thick);
@@ -568,16 +592,17 @@ fn march(in: FullscreenVertexOutput) -> MarchOut {
     if u.debug != 0u {
         // Probes (grey, opaque). 1: exposed max channel before the shoulder, /8. 2: direct sun/moon light, /8.
         // 3: sky ambient, /8 (both luminance). 4: cloud alpha. 5: cloud depth over max_distance. 6: altitude where the transmittance
-        // first crosses 0.5, over the layer (0 at the base, 1 at the top; 0 where it never does).
+        // first crosses 0.5, over the layer (0 at the base, 1 at the top; 0 where it never does). 7 (above): terrain contact. 8: cloud
+        // alpha as 4, drawn over the terrain too (0 on bare ground).
         // ponytail: 0.5 is the half-transmittance convention for "the top of an opaque column"; no reason to tune it.
         var v = 0.0;
         if u.debug == 1u { v = max(rgb.r, max(rgb.g, rgb.b)) / 8.0; }
         else if u.debug == 2u { v = luma(lum_d * t_air * view.exposure) / 8.0; }
         else if u.debug == 3u { v = luma(lum_a * t_air * view.exposure) / 8.0; }
-        else if u.debug == 4u { v = alpha; }
+        else if u.debug == 4u || u.debug == 8u { v = alpha; }
         else if u.debug == 6u { v = saturate((top_alt - u.bottom) / (u.top - u.bottom)) * select(0.0, 1.0, top_alt >= 0.0); }
         else { v = tc / u.max_distance; }
-        return MarchOut(vec4(vec3(v), 1.0), tc, vec4(0.0));
+        return MarchOut(vec4(vec3(v), 1.0), select(tc, 1.0, u.debug == 8u), vec4(0.0));
     }
     if u.poster != 0u {
         // Poster (clouds.poster): the sun and moon's share of the cloud's light, by luminance, in place of the light, premultiplied by the
