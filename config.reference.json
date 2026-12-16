@@ -489,6 +489,8 @@
     "flutter_m": 0.25,
     "flutter_hz": 0.4,
     "snow_half_m": 13.3,
+    "max_flakes": 192000,
+    "snow_legacy": false,
     "draw_levels": 6,
     "shelter_cell_m": 0.5,
     "shelter_max_cells": 1048576,
@@ -607,7 +609,9 @@
       "jump_s": 5.0,
       "force_age_s": null,
       "cloud_gain": 1.0,
-      "cloud_radius_m": 1500.0
+      "cloud_radius_m": 1500.0,
+      "cloud_od_steps": 4,
+      "cloud_legacy": true
     },
     "force": null,
     "scene": null,

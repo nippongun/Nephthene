@@ -41,6 +41,8 @@ struct Rain {
     c_span: f32,        // its side (m)
     c_px: u32,          // texels per side
     c_on: u32,          // 1 = on; 0 = no capture roof (today's floor)
+    snow_lift: u32,     // 1 = the flake window rises with the camera (nephthene_core::rain::flake_y); 0 = it stands on the floor
+    flakes: u32,        // the flakes' prefix (nephthene_core::rain::flake_count); `count` is the drops'
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -116,19 +118,26 @@ fn vertex(@location(0) v: vec3<f32>) -> VOut {
     o.uv = corner;
     if (u.mode == 0u) {
         // Streak: head at the drop, tail up along the velocity; a camera-facing ribbon of at least one pixel.
-        if (f32(q) >= u.intensity * f32(u.count)) { return hidden(); }
+        // Mirrors nephthene_core::rain::streak_active: flakes and drops each fall within their own prefix.
+        let fq = q ^ FLAKE_SALT;
+        let is_flake = hash01(fq * 4u) < u.kind;
+        if (is_flake && f32(q) >= u.intensity * f32(u.flakes)) { return hidden(); }
+        if (!is_flake && f32(q) >= u.intensity * f32(u.count)) { return hidden(); }
         let b0 = hash01(q * 4u);
         let b1 = hash01(q * 4u + 1u);
         let b2 = hash01(q * 4u + 2u);
-        let fq = q ^ FLAKE_SALT;
-        if (hash01(fq * 4u) < u.kind) {
+        if (is_flake) {
             // Flake: a camera-facing round sprite at the drop's wrapped place on the flake velocity, swirling about its fall line.
             // ponytail: 6.283185307 is tau; the one-pixel floor and the disc profile in `fragment` are shape constants like the streak's.
             let a = 6.283185307 * (u.flutter_hz * u.time + hash01(fq * 4u + 1u));
             let fs = 2.0 * u.snow_half;
             let fx = cam.x - u.snow_half + rem(b0 * fs + u.snow_drift.x - cam.x, fs);
             let fz = cam.z - u.snow_half + rem(b2 * fs + u.snow_drift.z - cam.z, fs);
-            let pos = vec3<f32>(fx + u.flutter_m * sin(a), floor_h(vec2<f32>(fx, fz)) + u.ground_y + rem(b1 * u.height + u.snow_drift.y, u.height), fz + u.flutter_m * cos(a));
+            // Mirrors nephthene_core::rain::flake_y.
+            let fl = floor_h(vec2<f32>(fx, fz)) + u.ground_y;
+            // ponytail: half the window is where the lift starts so a camera at the ground keeps the old window; make it a knob if a look needs another start.
+            let lift = select(0.0, max(cam.y - fl - 0.5 * u.height, 0.0), u.snow_lift == 1u);
+            let pos = vec3<f32>(fx + u.flutter_m * sin(a), fl + lift + rem(b1 * u.height + u.snow_drift.y - lift, u.height), fz + u.flutter_m * cos(a));
             let dist = max(length(cam - pos), 0.1);
             let fpx = dist * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
             let r = max(0.5 * u.flake, fpx);

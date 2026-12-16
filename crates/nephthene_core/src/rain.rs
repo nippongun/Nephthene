@@ -169,8 +169,26 @@ pub fn snow_velocity(c: &RainCfg, wind: Vec3) -> Vec3 {
 }
 
 /// Flake `q` at time `t`: the drop's fixed point (`streak_pos`'s hash fields) falling with the flake velocity `vel`, wrapped into the
-/// `snow_half_m` x `height_m` window, plus a horizontal swirl of radius `flutter_m` at `flutter_hz` turns per second (phase: field 1 of the flake hash).
+/// `snow_half_m` x `height_m` window ([`flake_y`]), plus a horizontal swirl of radius `flutter_m` at `flutter_hz` turns per second (phase: field 1 of the flake hash).
 pub fn flake_pos(c: &RainCfg, q: u32, t: f32, vel: Vec3, cam: Vec3, ground_y: f32) -> Vec3 { flake_pos_drift(c, q, t, vel * t, cam, ground_y) }
+
+/// Flake quads at intensity 1: `max_flakes`, or `max_streaks` under `snow_legacy`.
+pub fn flake_count(c: &RainCfg) -> u32 { if c.snow_legacy { c.max_streaks } else { c.max_flakes } }
+
+/// Quads in the streak mesh: room for the drops and the flakes.
+pub fn streak_quads(c: &RainCfg) -> u32 { c.max_streaks.max(flake_count(c)) }
+
+/// Whether streak quad `q` falls at this intensity and kind: a flake within the flakes' prefix ([`flake_count`]) or a drop within
+/// the drops' prefix (`max_streaks`, [`active`]). rain.wesl mirrors it.
+pub fn streak_active(c: &RainCfg, q: u32, intensity: f32, kind: f32) -> bool {
+    if is_flake(q, kind) { active(q, flake_count(c), intensity) } else { active(q, c.max_streaks, intensity) }
+}
+
+/// The streak quads the pass must hold at this intensity and kind: the drops' prefix while any rain falls, the flakes' while any snow does.
+pub fn streak_need(c: &RainCfg, kind: f32) -> u32 {
+    let k = kind.clamp(0.0, 1.0);
+    (if k < 1.0 { c.max_streaks } else { 0 }).max(if k > 0.0 { flake_count(c) } else { 0 })
+}
 
 /// `flake_pos` for a velocity that changes: `drift` is its integral ([`drift_step`]); `t` only drives the swirl.
 pub fn flake_pos_drift(c: &RainCfg, q: u32, t: f32, drift: Vec3, cam: Vec3, ground_y: f32) -> Vec3 {
@@ -179,9 +197,19 @@ pub fn flake_pos_drift(c: &RainCfg, q: u32, t: f32, drift: Vec3, cam: Vec3, grou
     let a = std::f32::consts::TAU * (c.flutter_hz * t + flake_field(q, 1));
     Vec3::new(
         cam.x - half + rem(b(0) * s + drift.x - cam.x, s) + c.flutter_m * a.sin(),
-        ground_y + rem(b(1) * c.height_m + drift.y, c.height_m),
+        flake_y(c, b(1), drift.y, cam.y, ground_y),
         cam.z - half + rem(b(2) * s + drift.z - cam.z, s) + c.flutter_m * a.cos(),
     )
+}
+
+/// A flake's height: its fixed point `b1` x `height_m` plus the fall `drift_y`, wrapped into the `height_m` window over the floor
+/// `floor_y`, lifted with the camera once it is more than half the window above the floor (the window then centres on it, so a camera
+/// on a mast or a hill sees flakes around it; the wrap keeps every flake's world place, so the lift moves none). Legacy
+/// (`snow_legacy`): the window stays on the floor, so a camera over `height_m` sees no flake around it. rain.wesl mirrors it.
+pub fn flake_y(c: &RainCfg, b1: f32, drift_y: f32, cam_y: f32, floor_y: f32) -> f32 {
+    // ponytail: the lift starts at half the window so a camera at the ground keeps the old window; make it a knob if a look needs another start.
+    let lift = if c.snow_legacy { 0.0 } else { (cam_y - floor_y - 0.5 * c.height_m).max(0.0) };
+    floor_y + lift + rem(b1 * c.height_m + drift_y - lift, c.height_m)
 }
 
 // ---- Ground height source (near rain sits on the slopes) ----
@@ -681,6 +709,43 @@ mod tests {
         let xs: Vec<f32> = (0..8).map(|i| flake_pos(&rc(), 5, period * i as f32 / 8.0, vel, cam, 0.0).x).collect();
         let (lo, hi) = xs.iter().fold((f32::MAX, f32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
         assert!(hi - lo > rc().flutter_m, "flake swirls: x spans {}", hi - lo);
+    }
+    /// A camera more than half the window over the floor has flakes around it (the window centres on it); at the ground the window
+    /// stands on the floor as before; the legacy window never leaves the floor. The lift moves no flake: every height stays on its
+    /// fall line, `b1 x height + drift` modulo the window.
+    #[test]
+    fn flake_window_rises_with_the_camera() {
+        let (c, old) = (rc(), RainCfg { snow_legacy: true, ..rc() });
+        let h = c.height_m;
+        for i in 0..200 {
+            let (b1, drift) = (i as f32 / 200.0, -0.37 * i as f32);
+            let at_ground = flake_y(&c, b1, drift, 1.7, 0.0);
+            assert_eq!(at_ground, flake_y(&old, b1, drift, 1.7, 0.0), "a camera at the ground keeps the old window");
+            assert!((0.0..=h).contains(&at_ground));
+            for cam_y in [40.0, 250.0] {
+                let y = flake_y(&c, b1, drift, cam_y, 0.0);
+                assert!((y - cam_y).abs() <= 0.5 * h + 1e-3, "flake at {y} outside the window around the camera at {cam_y}");
+                assert!((rem(y - at_ground, h).min(h - rem(y - at_ground, h))) < 1e-2, "the lift moved flake {i} off its fall line");
+                assert!(flake_y(&old, b1, drift, cam_y, 0.0) <= h, "legacy stays on the floor");
+            }
+        }
+    }
+
+    /// Flakes fall within their own prefix (`max_flakes`), drops within theirs (`max_streaks`); the mesh holds both, and the pass needs
+    /// the drops' prefix only while rain falls and the flakes' only while snow does. Legacy: flakes share the drops' prefix.
+    #[test]
+    fn flakes_have_their_own_prefix() {
+        let c = rc();
+        assert!(c.max_flakes > c.max_streaks);
+        assert_eq!(streak_quads(&c), c.max_flakes);
+        let q = (c.max_streaks..c.max_flakes).find(|&q| is_flake(q, 0.5)).unwrap();
+        assert!(streak_active(&c, q, 1.0, 0.5), "a flake past the drops' prefix falls");
+        let d = (c.max_streaks..c.max_flakes).find(|&q| !is_flake(q, 0.5)).unwrap();
+        assert!(!streak_active(&c, d, 1.0, 0.5), "a drop past the drops' prefix does not");
+        assert!(!streak_active(&RainCfg { snow_legacy: true, ..rc() }, q, 1.0, 0.5), "legacy: flakes share the drops' prefix");
+        for q in (0..c.max_streaks).step_by(13) { assert_eq!(streak_active(&c, q, 0.4, 0.0), active(q, c.max_streaks, 0.4), "rain is unchanged"); }
+        assert_eq!((streak_need(&c, 0.0), streak_need(&c, 0.5), streak_need(&c, 1.0)), (c.max_streaks, c.max_flakes, c.max_flakes));
+        assert_eq!(streak_need(&RainCfg { snow_legacy: true, ..rc() }, 1.0), c.max_streaks);
     }
     #[test]
     fn snow_cover_builds_while_snowing_and_melts_when_warm() {

@@ -109,6 +109,10 @@ struct RainGpu {
     drift: Vec3, snow_drift: Vec3,
     /// Depth capture height map (rain.capture): west edge x, north edge z, span (m), texels per side, 1 = on.
     c_min: Vec2, c_span: f32, c_px: u32, c_on: u32,
+    /// 1 = the flake window rises with the camera (`rain::flake_y`); 0 = it stands on the floor (`rain.snow_legacy`).
+    snow_lift: u32,
+    /// The flakes' prefix (`rain::flake_count`); `count` is the drops'.
+    flakes: u32,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -151,6 +155,14 @@ pub(crate) fn quads(n: u32) -> Mesh {
         .with_inserted_indices(Indices::U32(idx))
 }
 
+/// Adds the prefix meshes `n >> k` (k <= `draw_levels`) that `levels` lacks, largest first.
+fn add_levels(levels: &mut Vec<(u32, Handle<Mesh>)>, meshes: &mut Assets<Mesh>, n: u32, draw_levels: u32) {
+    for m in (0..=draw_levels).map(|k| n >> k).filter(|&m| m > 0) {
+        if levels.iter().all(|l| l.0 != m) { levels.push((m, meshes.add(quads(m)))); }
+    }
+    levels.sort_by_key(|l| std::cmp::Reverse(l.0));
+}
+
 fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<RainMaterial>>, mut images: ResMut<Assets<Image>>, ground: Option<Res<Ground>>, wx: Res<Weather>) {
     let grid = ground_grid(ground.as_deref());
     let c = &wx.cfg.rain;
@@ -159,11 +171,13 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
     let roof_tex = images.add(ground_image(&roofs));
     // The capture's height image replaces this one texel of no roof while rain.capture is on.
     let cap_tex = images.add(ground_image(&r::HeightGrid { min_x: 0.0, max_z: 0.0, cell_m: 1.0, w: 1, h: 1, y: vec![r::NO_ROOF] }));
+    // The streak mesh starts with the drops' sizes; the flakes' (`rain::streak_quads`) are added when snow first falls (`drive`).
     for (mode, n, width, alpha) in [(0, c.max_streaks, c.streak_width_m, c.streak_alpha), (1, c.max_splashes, 0.0, c.splash_alpha)] {
         let gpu = RainGpu { half: c.half_m, height: c.height_m, mode, width, alpha, life: c.splash_life_s, count: n,
             g_min: Vec2::new(grid.min_x, grid.max_z), g_cell: grid.cell_m, g_w: grid.w, g_h: grid.h, ..default() };
         let m = mats.add(RainMaterial { gpu, ground: tex.clone(), shelter: roof_tex.clone(), capture: cap_tex.clone() });
-        let levels: Vec<(u32, Handle<Mesh>)> = (0..=c.draw_levels).map(|k| n >> k).filter(|&m| m > 0).collect::<std::collections::BTreeSet<_>>().into_iter().rev().map(|m| (m, meshes.add(quads(m)))).collect();
+        let mut levels = Vec::new();
+        add_levels(&mut levels, &mut meshes, n, c.draw_levels);
         let mesh = levels.first().map(|l| l.1.clone()).unwrap_or_else(|| meshes.add(quads(n)));
         commands.spawn((Name::new(if mode == 0 { "RainStreaks" } else { "RainSplashes" }), Mesh3d(mesh), MeshMaterial3d(m.clone()),
             RainQuads(m, levels), NoFrustumCulling, NotShadowCaster, Visibility::Hidden));
@@ -226,7 +240,7 @@ fn state(time: Res<Time>, wx: Res<Weather>, mut rain: ResMut<RainState>, cam: Qu
 
 /// Rain light before exposure: the exposure curve's scene level (so streaks sit at the same display brightness the sun/sky give surfaces),
 /// the sun part dimmed under cloud and by night. Constants: config rain.light_* (untuned).
-fn drive(time: Res<Time>, wx: Res<Weather>, rain: Res<RainState>, roofs: Option<Res<Roofs>>, mut mats: ResMut<Assets<RainMaterial>>, mut q: Query<(&RainQuads, &mut Visibility, &mut Mesh3d)>) {
+fn drive(time: Res<Time>, wx: Res<Weather>, rain: Res<RainState>, roofs: Option<Res<Roofs>>, mut mats: ResMut<Assets<RainMaterial>>, mut meshes: ResMut<Assets<Mesh>>, mut q: Query<(&mut RainQuads, &mut Visibility, &mut Mesh3d)>) {
     let c = &wx.cfg.rain;
     let (el, az) = w::sun(&wx.cfg.clock, wx.hour);
     let day = r::smoothstep(c.day_from_deg, c.day_to_deg, el);
@@ -234,7 +248,7 @@ fn drive(time: Res<Time>, wx: Res<Weather>, rain: Res<RainState>, roofs: Option<
     let level = c.level_scale * 2f32.powf(w::curve(&wx.cfg.exposure, el));
     let light = Vec3::from(c.light_color) * c.light_gain * level * (day * (c.sky_share + c.sun_share * sun_vis) + c.night_floor);
     let on = rain.intensity > 0.01;
-    for (m, mut vis, mut mesh) in &mut q {
+    for (mut m, mut vis, mut mesh) in &mut q {
         let v = if on { Visibility::Inherited } else { Visibility::Hidden };
         if *vis != v { *vis = v; }
         if !on { continue; }
@@ -242,13 +256,16 @@ fn drive(time: Res<Time>, wx: Res<Weather>, rain: Res<RainState>, roofs: Option<
         let g = &mut mat.gpu;
         (g.light, g.time, g.vel, g.len, g.sun_dir, g.intensity, g.ground_y) =
             (light, time.elapsed_secs() % 4096.0, rain.vel, r::streak_len(c, rain.vel), w::dir(el, az), rain.intensity, 0.0);
-        (g.drift, g.snow_drift) = (rain.drift, rain.snow_drift);
+        (g.drift, g.snow_drift, g.snow_lift) = (rain.drift, rain.snow_drift, !c.snow_legacy as u32);
+        g.flakes = r::flake_count(c);
         (g.snow_vel, g.kind, g.flake, g.flake_alpha, g.flutter_m, g.flutter_hz, g.snow_half) = (rain.snow_vel, rain.kind, c.flake_m, c.flake_alpha, c.flutter_m, c.flutter_hz, c.snow_half_m);
         if let Some(s) = roofs.as_deref() { (g.s_min, g.s_cell, g.s_w, g.s_h) = (Vec2::new(s.grid.min_x, s.grid.max_z), s.grid.cell_m, s.grid.w, s.grid.h); }
         // Splashes come from the liquid share only.
         if g.mode == 1 { g.intensity = r::liquid(rain.intensity, rain.kind); }
         // Draw the smallest prefix mesh that holds the falling quads.
-        let want = r::draw_quads(g.count, g.intensity, c.draw_levels);
+        let need = if g.mode == 0 { r::streak_need(c, rain.kind) } else { g.count };
+        if m.1.first().is_some_and(|l| l.0 < need) { add_levels(&mut m.1, &mut meshes, r::streak_quads(c), c.draw_levels); }
+        let want = r::draw_quads(need, g.intensity, c.draw_levels);
         if let Some((_, h)) = m.1.iter().rev().find(|(n, _)| *n >= want) { if mesh.0 != *h { mesh.0 = h.clone(); } }
     }
 }

@@ -28,17 +28,25 @@ import super::clouds_common::{Clouds, Storms, PI, F16_MAX, remap, hg, phase, gra
 @group(1) @binding(4) var map_tex: texture_2d<f32>;
 @group(1) @binding(5) var map_sampler: sampler;
 @group(1) @binding(6) var<uniform> storms: Storms;
-// Live lightning flashes (src/clouds/render.rs FlashGpu): p = world position + glow radius (m), l = colour x cloud_flash_scale.
-struct Flashes { n: u32, pad0: u32, pad1: u32, pad2: u32, p: array<vec4<f32>, 4>, l: array<vec4<f32>, 4> }
+// Live lightning flashes (src/clouds/render.rs FlashGpu): p = world position + glow radius (m), l = colour x cloud_flash_scale,
+// od_steps = storm optical-depth samples toward each flash (0 = unoccluded, the legacy glow).
+struct Flashes { n: u32, od_steps: u32, pad1: u32, pad2: u32, p: array<vec4<f32>, 4>, l: array<vec4<f32>, 4> }
 @group(1) @binding(7) var<uniform> flashes: Flashes;
 
-// Mirrors nephthene_core::lightning::cloud_flash_lux: each flash is a point source softened by its glow radius. ponytail: no occlusion
-// toward the flash (the glow radius stands in for multiple scattering); upgrade: a short storm_od toward it.
+// Mirrors nephthene_core::lightning::cloud_flash_lux: each flash is a point source softened by its glow radius, times the storm's
+// transmittance from the flash to `q` (storm_od over od_steps samples, as the storm's sun light), so the glow spreads through the
+// cell's density and fades behind it. ponytail: field clouds outside the storm cells are not on that path; upgrade: their density too.
 fn flash_light(q: vec3<f32>) -> vec3<f32> {
     var s = vec3(0.0);
     for (var i = 0u; i < min(flashes.n, 4u); i++) {
         let dv = q - flashes.p[i].xyz;
-        s += flashes.l[i].rgb / (dot(dv, dv) + flashes.p[i].w * flashes.p[i].w);
+        var k = 1.0;
+        if flashes.od_steps > 0u && storms.n > 0u {
+            // ponytail: 1 m only guards the direction of a sample at the flash itself.
+            let d = max(length(dv), 1.0);
+            k = exp(-storm_od(flashes.p[i].xyz, dv / d, 0.0, d, flashes.od_steps));
+        }
+        s += k * flashes.l[i].rgb / (dot(dv, dv) + flashes.p[i].w * flashes.p[i].w);
     }
     return s;
 }
