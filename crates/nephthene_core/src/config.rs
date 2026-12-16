@@ -799,13 +799,20 @@ pub struct Shafts {
     pub veil_sigma: f32,
     /// Test switch (red arm): the #43 storm columns, hard-edged discs extruded straight up (`shaft_cell_mask`, `cell_soft`, `cell_gap`), which read as flat-topped boxes.
     pub legacy_cells: bool,
+    /// Test switch (red arm of G90): field rain (the map's and the orographic tile's precip under ordinary cloud, not a storm cell) as the old opaque `sigma` sheet
+    /// cut flat by the cloud base (hard-edged boxes) instead of veils: `veil_sigma`, `veil_shade`/`veil_shade_ground` and the cloud gate read at the `veil_warp`ed point
+    /// (no `cell_m` lattice: the cloud above shapes the shafts).
+    pub legacy_field: bool,
+    /// Field veils fade in over this many metres below the cloud base (0.5..1.5 x by the veils' noise), so their tops are soft and ragged where the cloud above is
+    /// thin or lost in haze instead of a flat cut at the base plane; 0 = no fade. Storm veils keep `top_fade_m`. Untuned.
+    pub field_top_m: f32,
 }
 impl Default for Shafts {
     fn default() -> Self {
         Shafts { sigma: 0.016, near_m: 50.0, fade_m: 250.0, max_m: 14000.0, xz_m: 1100.0, y_m: 6000.0, ground_keep: 0.4, cloud_lo: 0.05, cloud_hi: 0.4,
                  streak_lo: 0.3, streak_hi: 0.7, gap: 0.05, shear_frac: 0.1, slant_tau_s: 20.0, lean_intensity: 0.7, albedo: 0.6, light_od: 0.03, steps: 80.0,
                  temporal: true, cell_m: 2400.0, cell_fill: 0.65, cell_jitter: 0.3, cell_r_lo: 0.2, cell_r_hi: 0.38, cell_soft: 0.5, cell_gap: 0.04, front_od: 0.3, top_fade_m: 0.0, blur: 0.0, gust_lean: false,
-                 veil_soft: 1.0, veil_warp: 0.4, veil_rvar: 0.3, veil_xz_m: 3000.0, veil_y_m: 1500.0, veil_flare: 0.5, veil_dens_lo: 0.4, veil_gap: 0.15, veil_lean: 2.0, veil_shade: 0.75, veil_shade_ground: 0.5, veil_sigma: 0.007, legacy_cells: false }
+                 veil_soft: 1.0, veil_warp: 0.4, veil_rvar: 0.3, veil_xz_m: 3000.0, veil_y_m: 1500.0, veil_flare: 0.5, veil_dens_lo: 0.4, veil_gap: 0.15, veil_lean: 2.0, veil_shade: 0.75, veil_shade_ground: 0.5, veil_sigma: 0.007, legacy_cells: false, legacy_field: false, field_top_m: 300.0 }
     }
 }
 

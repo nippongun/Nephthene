@@ -413,7 +413,9 @@
     "veil_shade": 0.75,
     "veil_shade_ground": 0.5,
     "veil_sigma": 0.007,
-    "legacy_cells": false
+    "legacy_cells": false,
+    "legacy_field": false,
+    "field_top_m": 300.0
   },
   "rays": {
     "enabled": true,
