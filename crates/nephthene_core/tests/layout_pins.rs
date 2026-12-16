@@ -143,6 +143,9 @@ fn rain_shader_mirrors_rust_hash() {
         "let fq = q ^ FLAKE_SALT;", "hash01(fq * 4u) < u.kind", "hash01(fq * 4u + 1u)",
         "fn floor_h(xz: vec2<f32>) -> f32 { return max(max(ground_h(xz), shelter_h(xz)), capture_h(xz)); }", "floor_h(vec2<f32>(fx, fz))",
         "floor_h(vec2<f32>(hx, hz))", "floor_h(vec2<f32>(px0, pz0))",
+        "is_flake && f32(q) >= u.intensity * f32(u.flakes)",
+        "let lift = select(0.0, max(cam.y - fl - 0.5 * u.height, 0.0), u.snow_lift == 1u);",
+        "fl + lift + rem(b1 * u.height + u.snow_drift.y - lift, u.height)",
     ] { assert!(RAIN.contains(line), "rain.wesl lost `{line}`"); }
     assert!(RAIN.contains(&format!("const NO_ROOF: f32 = {:.1};", r::NO_ROOF)), "NO_ROOF differs from rain::NO_ROOF");
     assert!(RAIN_CAPTURE.contains(&format!("const NO_ROOF: f32 = {:.1};", r::NO_ROOF)), "rain_capture.wesl NO_ROOF differs from rain::NO_ROOF");
@@ -178,7 +181,7 @@ fn flash_uniform_matches_wgsl() {
 /// The flash term keeps the Rust reference's form (cloud_flash_lux's divisor, the flash cap), the composite adds it, the history never sees it.
 #[test]
 fn march_flash_mirrors_rust() {
-    for line in ["s += flashes.l[i].rgb / (dot(dv, dv) + flashes.p[i].w * flashes.p[i].w);", "lum_f += tr * (sf - sf * ts);", "min(flashes.n, 4u)"] {
+    for line in ["s += k * flashes.l[i].rgb / (dot(dv, dv) + flashes.p[i].w * flashes.p[i].w);", "lum_f += tr * (sf - sf * ts);", "min(flashes.n, 4u)"] {
         assert!(MARCH.contains(line), "clouds_march.wesl lost `{line}`");
     }
     assert_eq!(nephthene_core::lightning::MAX_CLOUD_FLASHES, 4, "clouds_march.wesl caps the flashes at 4");

@@ -46,9 +46,17 @@ pub struct Lightning {
     /// Test switch: hold a cloud-to-ground flash of the first selected storm at this age (s) every frame, so a frozen-clock shot
     /// sees it. None = the schedule.
     pub force_age_s: Option<f32>,
-    /// Clouds lit by a flash: gain on the point light's flux reaching the cloud march (0 = clouds unlit, the red arm of gate G30), and
+    /// Clouds lit by a flash: gain on the flux reaching the cloud march (0 = clouds unlit, the red arm of gate G30), and
     /// the glow radius (m) that softens the inverse square near the flash (multiple scattering spreads the light through the cloud).
     pub cloud_gain: f32, pub cloud_radius_m: f32,
+    /// Cloud glow occlusion: samples of the storm optical depth from the flash to each lit cloud sample (the same `storm_od` the sun
+    /// light of a storm crosses), so the glow spreads through the cell's own density and fades behind it. Untuned.
+    pub cloud_od_steps: u32,
+    /// True = the point-light glow from before (a single isotropic scatter of the point light's flux `light_lm` at the point light's place
+    /// `light_at`, below the cloud base for a cloud-to-ground flash, no occlusion); false = the bolt-driven glow (the channel's own flux
+    /// leaving the cloud around its cloud part, occluded by the storm: [`cloud_flash_scale`], [`cloud_flash_pos`]), not yet tuned: whole-frame
+    /// lift at dusk and clipping at night (docs/bugs.md). Red arm of gate G88.
+    pub cloud_legacy: bool,
 }
 impl Default for Lightning {
     fn default() -> Self {
@@ -56,19 +64,49 @@ impl Default for Lightning {
                     branch_p: 0.3, branch_len: 0.4, branch_levels: 4, branch_bright: 0.35, branch_spread: 0.6,
                     strokes: [2, 5], stroke_gap_s: [0.03, 0.1], stroke_decay_s: 0.02, glow: 0.25, glow_decay_s: 0.12, life_s: 1.0,
                     width_m: 3.0, min_px: 1.5, radiance: 1.0e6, color: [0.85, 0.9, 1.0], base_fade_m: 400.0,
-                    light_lm: 1.0e10, light_range_m: 30000.0, light_at: 0.3, max_live: 2, jump_s: 5.0, force_age_s: None, cloud_gain: 1.0, cloud_radius_m: 1500.0 }
+                    light_lm: 1.0e10, light_range_m: 30000.0, light_at: 0.3, max_live: 2, jump_s: 5.0, force_age_s: None, cloud_gain: 1.0, cloud_radius_m: 1500.0,
+                    cloud_od_steps: 4, cloud_legacy: true }
     }
 }
 
 /// Most flashes the cloud march lights at once (the length of the cloud flash uniform's arrays; clouds_march.wesl `Flashes`).
 pub const MAX_CLOUD_FLASHES: usize = 4;
 
-/// A flash's cloud light scale (lux x m^2) at brightness `light` (energy x envelope): the point light's flux `light_lm x light` spread
-/// over the sphere and scattered isotropically, `cloud_gain x light_lm x light / (4 pi)^2`. The march divides it by d^2 + r^2.
-pub fn cloud_flash_scale(c: &Lightning, light: f32) -> f32 { c.cloud_gain * c.light_lm * light / (16.0 * std::f32::consts::PI * std::f32::consts::PI) }
+/// A flash's cloud light scale (cd/m^2 x m^2) for strike `k` at brightness `light` (energy x envelope); the march divides it by
+/// d^2 + R^2 (R = [`cloud_flash_radius`]) and, unless `cloud_legacy`, multiplies it by the storm's transmittance toward the flash.
+/// The flux is the channel's own: a Lambertian ribbon of luminance `radiance` (the drawn bolt's), `width_m` wide and as long as the
+/// strike, sends `pi^2 x radiance x width x length` lumens. The cloud scatters nearly all of it back out (albedo near 1), as a
+/// Lambertian exitance (luminance = exitance / pi) over the surface it leaves by at distance sqrt(d^2 + R^2):
+/// - in-cloud: every side, a sphere of that radius: luminance `flux / (4 pi^2 (d^2 + R^2))`;
+/// - cloud-to-ground: the channel's top sits at the base under a cell kilometres deep, and light diffusing from a source at depth z
+///   in a conservative slab of depth H leaves by the near face with probability 1 - z/H (near 1 here), so it leaves through the
+///   base, a disc of that radius: luminance `flux / (pi^2 (d^2 + R^2))`.
+/// So the scale is `cloud_gain x radiance x width x length x light`, a quarter of it in-cloud.
+/// Legacy (`cloud_legacy`): the point light's flux `light_lm` (about a ninth of a 3 km channel's), one isotropic scatter of its
+/// illuminance, `cloud_gain x light_lm x light / (4 pi)^2`.
+pub fn cloud_flash_scale(c: &Lightning, k: &Strike, light: f32) -> f32 {
+    if c.cloud_legacy { return c.cloud_gain * c.light_lm * light / (16.0 * std::f32::consts::PI * std::f32::consts::PI); }
+    c.cloud_gain * c.radiance * c.width_m * k.top.distance(k.end) * light / if k.cg { 1.0 } else { 4.0 }
+}
 
-/// Cloud light (lux) from one flash `d_m` metres away; clouds_march.wesl `flash_light` mirrors it.
-pub fn cloud_flash_lux(c: &Lightning, light: f32, d_m: f32) -> f32 { cloud_flash_scale(c, light) / (d_m * d_m + c.cloud_radius_m * c.cloud_radius_m) }
+/// The glow radius of strike `k` (m): `cloud_radius_m` (multiple scattering spreads the light through the cloud); an in-cloud channel
+/// (unless `cloud_legacy`) adds half its length in quadrature: its flux leaves along its whole length inside the cloud, not from its
+/// middle. A cloud-to-ground channel enters the cloud at its top only.
+pub fn cloud_flash_radius(c: &Lightning, k: &Strike) -> f32 {
+    if c.cloud_legacy || k.cg { c.cloud_radius_m } else { c.cloud_radius_m.hypot(0.5 * k.top.distance(k.end)) }
+}
+
+/// Where a flash lights the cloud from: the channel's part inside the cloud, its top (the cloud base) for cloud-to-ground and its
+/// middle for in-cloud. Legacy (`cloud_legacy`): the point light's place, `light_at` along the channel (below the base for cloud-to-ground).
+pub fn cloud_flash_pos(c: &Lightning, k: &Strike) -> Vec3 {
+    if c.cloud_legacy { k.end.lerp(k.top, c.light_at) } else if k.cg { k.top } else { k.end.lerp(k.top, 0.5) }
+}
+
+/// Cloud light (cd/m^2) from strike `k` `d_m` metres away, before the storm occlusion; clouds_march.wesl `flash_light` mirrors it.
+pub fn cloud_flash_lux(c: &Lightning, k: &Strike, light: f32, d_m: f32) -> f32 {
+    let r = cloud_flash_radius(c, k);
+    cloud_flash_scale(c, k, light) / (d_m * d_m + r * r)
+}
 
 /// Where one flash goes: a straight line from `top` to `end` (the channel wanders around it), cloud-to-ground or in-cloud.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -290,15 +328,53 @@ mod tests {
         assert_eq!(distance_m(&k, Vec3::new(0.0, 3500.0, 0.0)), 500.0);
     }
 
+    fn strike_3km() -> Strike { Strike { top: Vec3::new(0.0, 3000.0, 0.0), end: Vec3::ZERO, cg: true, energy: 1.0, seed: 1 } }
+
     #[test]
     fn cloud_flash_falls_with_distance() {
-        let c = Lightning::default();
-        assert_eq!(cloud_flash_lux(&c, 0.0, 100.0), 0.0, "no light without a flash");
-        assert_eq!(cloud_flash_lux(&Lightning { cloud_gain: 0.0, ..c.clone() }, 1.0, 100.0), 0.0, "gain 0 leaves clouds unlit");
-        assert!((cloud_flash_lux(&c, 1.0, 0.0) - cloud_flash_scale(&c, 1.0) / (c.cloud_radius_m * c.cloud_radius_m)).abs() < 1e-6 * cloud_flash_scale(&c, 1.0));
-        let lux: Vec<f32> = [0.0, 500.0, 1500.0, 5000.0, 20000.0].iter().map(|&d| cloud_flash_lux(&c, 1.0, d)).collect();
-        for w in lux.windows(2) { assert!(w[1] < w[0], "lux does not fall with distance: {lux:?}"); }
-        let r = cloud_flash_lux(&c, 1.0, 1.0e5) / cloud_flash_lux(&c, 1.0, 2.0e5);
-        assert!((r - 4.0).abs() < 0.01, "far field ratio {r} is not inverse-square");
+        for c in [Lightning { cloud_legacy: false, ..Lightning::default() }, Lightning::default()] {
+            let k = strike_3km();
+            let r = cloud_flash_radius(&c, &k);
+            assert_eq!(cloud_flash_lux(&c, &k, 0.0, 100.0), 0.0, "no light without a flash");
+            assert_eq!(cloud_flash_lux(&Lightning { cloud_gain: 0.0, ..c.clone() }, &k, 1.0, 100.0), 0.0, "gain 0 leaves clouds unlit");
+            assert!((cloud_flash_lux(&c, &k, 1.0, 0.0) - cloud_flash_scale(&c, &k, 1.0) / (r * r)).abs() < 1e-6 * cloud_flash_scale(&c, &k, 1.0));
+            let lux: Vec<f32> = [0.0, 500.0, 1500.0, 5000.0, 20000.0].iter().map(|&d| cloud_flash_lux(&c, &k, 1.0, d)).collect();
+            for w in lux.windows(2) { assert!(w[1] < w[0], "lux does not fall with distance: {lux:?}"); }
+            let q = cloud_flash_lux(&c, &k, 1.0, 1.0e5) / cloud_flash_lux(&c, &k, 1.0, 2.0e5);
+            assert!((q - 4.0).abs() < 0.01, "far field ratio {q} is not inverse-square");
+        }
+    }
+
+    /// The cloud glow is the channel's own flux (a Lambertian ribbon, pi^2 x radiance x width x length lumens) leaving as an exitance:
+    /// through the base for cloud-to-ground, luminance flux / (pi^2 (d^2 + R^2)), on every side in-cloud (a quarter of it); R the glow
+    /// radius widened by half the channel in-cloud; legacy keeps light_lm / (4 pi)^2.
+    #[test]
+    fn cloud_flash_is_the_exitance_of_the_channel_flux() {
+        let c = Lightning { cloud_legacy: false, ..Lightning::default() };
+        let pi2 = std::f32::consts::PI * std::f32::consts::PI;
+        let k = strike_3km();
+        let flux = pi2 * c.radiance * c.width_m * 3000.0;
+        let r2 = c.cloud_radius_m * c.cloud_radius_m;
+        let want = flux / (pi2 * (1000.0 * 1000.0 + r2));
+        assert!((cloud_flash_lux(&c, &k, 1.0, 1000.0) / want - 1.0).abs() < 1e-4, "{} vs {want}", cloud_flash_lux(&c, &k, 1.0, 1000.0));
+        let ic = Strike { cg: false, ..k };
+        let want_ic = flux / (4.0 * pi2 * (1000.0 * 1000.0 + r2 + 1500.0 * 1500.0));
+        assert!((cloud_flash_lux(&c, &ic, 1.0, 1000.0) / want_ic - 1.0).abs() < 1e-4, "in-cloud: the sphere, widened by half the channel");
+        let longer = Strike { top: Vec3::new(0.0, 6000.0, 0.0), ..k };
+        assert!((cloud_flash_scale(&c, &longer, 1.0) / cloud_flash_scale(&c, &k, 1.0) - 2.0).abs() < 1e-4, "flux follows the channel length");
+        let old = Lightning { cloud_legacy: true, ..c.clone() };
+        assert!((cloud_flash_scale(&old, &k, 1.0) - c.light_lm / (16.0 * pi2)).abs() < 1e-3 * cloud_flash_scale(&old, &k, 1.0));
+        assert_eq!(cloud_flash_radius(&old, &longer), c.cloud_radius_m);
+    }
+
+    /// A cloud-to-ground flash lights the cloud from its channel's top (the base), an in-cloud one from its middle; legacy from `light_at`.
+    #[test]
+    fn cloud_flash_sits_in_the_cloud() {
+        let c = Lightning { cloud_legacy: false, ..Lightning::default() };
+        let k = Strike { top: Vec3::new(10.0, 3000.0, 0.0), ..strike_3km() };
+        assert_eq!(cloud_flash_pos(&c, &k), k.top);
+        assert_eq!(cloud_flash_pos(&c, &Strike { cg: false, ..k }), Vec3::new(5.0, 1500.0, 0.0));
+        let old = Lightning { cloud_legacy: true, ..c.clone() };
+        assert_eq!(cloud_flash_pos(&old, &k), k.end.lerp(k.top, c.light_at));
     }
 }

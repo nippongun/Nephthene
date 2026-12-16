@@ -128,7 +128,7 @@ The denominator for the 80% target. `have` requires a green gate with a kept red
 | 6 | Terrain-following volumetric ground fog | have | G15-G19, G21 |
 | 7 | Light shafts through cloud gaps (god rays) | partial | rain shafts only |
 | 8 | Rain particles and surface wetness | partial | no occlusion, density bug open |
-| 9 | Snow particles and accumulation | partial | flakes and sleet in the rain pass from the air's `precip_kind`; G27 shape green, visibility red (look call); snow cover published by `Surfaces` and drawn by the example's own material (G29) |
+| 9 | Snow particles and accumulation | partial | flakes and sleet in the rain pass from the air's `precip_kind`; G27 shape green; visibility G89 green (flakes' own count, window follows the camera), no far-distance veil yet; snow cover published by `Surfaces` and drawn by the example's own material (G29) |
 | 10 | Precipitation occlusion (nothing falls indoors) | partial | `Shelter` roof grid from bounding boxes, G28; ground under roofs still wets |
 | 11 | Lightning and thunder | partial | slice 1 in: channel, flash light, strike/thunder messages, G23/G24; on by default, Metal pending |
 | 12 | Storm cells with a lifecycle | partial | analytic capsules, read as lenses |
@@ -327,7 +327,7 @@ receives events.
 - **Bolt render** (slice 1, in): emissive camera-facing ribbons, at least `min_px` wide with radiance scaled by width / drawn
   width, added over the scene; gate G23. Left for slice 2: HDR bloom, and whether 3-5 return strokes over ~0.5 s and channel
   afterglow read as one flash.
-- **Clouds lit from inside** (slice 2, built on branch claude/flash-clouds: no occlusion yet, gate G30): one point-light term in the cloud march from the flash position with a cheap transmittance
+- **Clouds lit from inside** (slice 2, built on branch claude/flash-clouds, gate G30; the channel's own flux with a storm occlusion toward the flash, G88 by day): one point-light term in the cloud march from the flash position with a cheap transmittance
   (distance and local density, no light march), evaluated only while a flash is live.
 - **Temporal resolves vs flashes** (slice 2, built: the flash light is a third march target added by the composite, never resolved; recovery gate open): the cloud and fog resolves blend history at 0.1 per frame, so a one-frame flash would smear
   over ~10 frames and its rise would be clamped. Flash light needs its own unresolved term (or the history re-weighted on flash

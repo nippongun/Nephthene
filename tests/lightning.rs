@@ -5,6 +5,7 @@
 //! spans the cloud base (2800 m at 8 km: 19 deg, about 23% of the 540 rows at 75 deg fov) down to the horizon.
 //! Reference frame: the same scene with `storms.lightning.enabled` false.
 //! G30: the flash lights its cloud (cloud light on vs `cloud_gain` 0).
+//! G88: the flash lights its cloud by day and at dusk (the same cell 1.5 h old at 14 h and 19 h; flash frame vs the frame before it).
 mod common;
 use common::*;
 use image::RgbImage;
@@ -34,7 +35,8 @@ fn ground_gain(a: &RgbImage, b: &RgbImage) -> f32 {
 
 /// G23: the channel reads as one line from the cloud base to the ground: the rows it lights (by more than 60 levels, a bright
 /// channel on a night sky) cover at least half its projected span (23% of the rows): 11%. Half allows for the fade above the
-/// base and the bends of the channel. The flash light is off in both arms so only the channel counts.
+/// base and the bends of the channel. The flash light (the point light, `light_lm` 0, and the cloud glow, `cloud_gain` 0: the glow's
+/// flux is the channel's own, not `light_lm`) is off in both arms so only the channel counts.
 /// Red arm `min_px` 0: the 3 m channel is a tenth of a pixel wide at 8 km, so it breaks into scattered dots.
 const BOLT_LEVELS: f32 = 60.0;
 const BOLT_ROWS: f32 = 0.11;
@@ -43,8 +45,8 @@ const BOLT_ROWS: f32 = 0.11;
 #[ignore = "manual gate"]
 fn g23_bolt_reads_as_a_line() {
     let (reference, _) = frame("g23_ref", &["storms.lightning.enabled=false"]);
-    let (on, log) = frame("g23_on", &["storms.lightning.light_lm=0.0"]);
-    let (red, _) = frame("g23_red", &["storms.lightning.light_lm=0.0", "storms.lightning.min_px=0.0"]);
+    let (on, log) = frame("g23_on", &["storms.lightning.light_lm=0.0", "storms.lightning.cloud_gain=0.0"]);
+    let (red, _) = frame("g23_red", &["storms.lightning.light_lm=0.0", "storms.lightning.cloud_gain=0.0", "storms.lightning.min_px=0.0"]);
     let (score, red_score) = (rows_hit(&on, &reference, BOLT_LEVELS), rows_hit(&red, &reference, BOLT_LEVELS));
     println!("G23 rows lit by the channel: {score:.4} (budget >= {BOLT_ROWS}); red arm (min_px 0) {red_score:.4} (must be < {BOLT_ROWS})");
     let mut f = vec![];
@@ -99,4 +101,48 @@ fn g30_flash_lights_the_cloud() {
     if score < CLOUD_SHARE { f.push(format!("{score:.4} < {CLOUD_SHARE}: the flash does not light its cloud")); }
     if noise >= CLOUD_SHARE { f.push(format!("red arm {noise:.4} >= {CLOUD_SHARE}: the metric passes without cloud light")); }
     finish("G30", f);
+}
+
+/// The G88 scene: `CELL`'s cell 1.5 h old at `hour` (so it is mature, as at 22 h), the flash held at 5 ms (or at -10 ms: the frame
+/// before it, same storm, nothing drawn or lit), plus `sets`.
+fn frame_at(label: &str, hour: f32, age_s: f32, sets: &[&str]) -> RgbImage {
+    let cell = format!(r#"storms.authored=[{{"name":"bolt_cell","kind":"cell","bearing_deg":270,"dist_m":8000,"born_hour":{}}}]"#, hour - 1.5);
+    let (h, age) = (hour.to_string(), format!("storms.lightning.force_age_s={age_s}"));
+    let mut args = vec!["--hour", h.as_str(), "--set", cell.as_str(), "--set", "storms.force=\"bolt_cell\"", "--set", "storms.lightning.enabled=true",
+                        "--set", age.as_str(), "--set", "storms.lightning.strike_r_frac=0.0"];
+    for s in sets { args.extend(["--set", s]); }
+    still(label, "storm_bolt", &args)
+}
+
+/// Median luma rise of `a` over `b` in the cloud around and above the strike: columns 36-66% (about +-2.4 km at 8 km around the
+/// channel at the centre) and rows 15-45% (the cell from about 20 deg above the cloud base, which sits at 39% of the rows, to just
+/// under it). The median ignores the channel itself (a few percent of the box).
+fn cloud_rise(a: &RgbImage, b: &RgbImage) -> f32 {
+    let (w, h) = (a.width(), a.height());
+    let mut d: Vec<f32> = (h * 15 / 100..h * 45 / 100).flat_map(|y| (w * 36 / 100..w * 66 / 100).map(move |x| (x, y)))
+        .map(|(x, y)| luma(a.get_pixel(x, y)) - luma(b.get_pixel(x, y))).collect();
+    d.sort_by(f32::total_cmp);
+    d[d.len() / 2]
+}
+
+/// G88: a strike lights its cloud by day and at dusk, not only at night: the median luma of the cloud around and above the strike
+/// rises by at least G24's 10 levels (about 4% of the display range, twenty times the shots' run-to-run noise) between the frame
+/// before the flash and the flash frame, at 14 h (daylight exposure) and at 19 h (sunset). Red arm `storms.lightning.cloud_legacy`
+/// (the point light's flux scattered once, from below the cloud base, no occlusion) must stay under it in both.
+const DAY_LEVELS: f32 = 10.0;
+
+#[test]
+#[ignore = "manual gate"]
+fn g88_flash_lights_the_cloud_by_day() {
+    let mut f = vec![];
+    for hour in [14.0f32, 19.0] {
+        let before = frame_at(&format!("g88_before_{hour}"), hour, -0.01, &[]);
+        let on = frame_at(&format!("g88_on_{hour}"), hour, 0.005, &["storms.lightning.cloud_legacy=false"]);
+        let red = frame_at(&format!("g88_red_{hour}"), hour, 0.005, &["storms.lightning.cloud_legacy=true"]);
+        let (score, red_score) = (cloud_rise(&on, &before), cloud_rise(&red, &before));
+        println!("G88 {hour} h cloud rise at the flash: {score:.2} levels (budget >= {DAY_LEVELS}); red arm (cloud_legacy) {red_score:.2} (must be < {DAY_LEVELS})");
+        if score < DAY_LEVELS { f.push(format!("{hour} h: {score:.2} < {DAY_LEVELS}: the flash does not light its cloud")); }
+        if red_score >= DAY_LEVELS { f.push(format!("{hour} h: red arm {red_score:.2} >= {DAY_LEVELS}: the legacy glow passes")); }
+    }
+    finish("G88", f);
 }

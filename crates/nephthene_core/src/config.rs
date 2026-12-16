@@ -928,6 +928,17 @@ pub struct RainCfg {
     /// Flake window half-width (m) in x and z. At full intensity flakes fall 9x slower than drops (1 vs 9 m/s), so the same precipitation
     /// holds 9x more of them in the air; the same quads give that density in a window sqrt(9) = 3x narrower than `half_m` (40 / 3 = 13.3 m).
     pub snow_half_m: f32,
+    /// Flake quads at intensity 1 (the streak mesh holds the larger of this and `max_streaks`; flakes are the prefix
+    /// `q < intensity x max_flakes` of the quads whose flake hash is below the kind, `rain::streak_active`). Intensity 1 is heavy
+    /// snowfall, as it is heavy rain: 192000 flakes in the 26.6 m x 26.6 m x 30 m window are 9.0 per m^3, an extinction of
+    /// 2 x 9.0 x pi x (0.0125 m)^2 = 0.0089 /m (geometric cross-section, extinction efficiency 2), a visibility of 3.9 / 0.0089 = 440 m;
+    /// heavy snow is reported under 500 m. The old count, `max_streaks` (24000: 1.1 per m^3, visibility 3.5 km, light snow at full
+    /// intensity), drew a few dots that did not read at 1080p.
+    pub max_flakes: u32,
+    /// Test switch (red arm of gate G89): the old flakes. The window stands on the floor (0..`height_m` above it) wherever the camera is,
+    /// so a camera more than `height_m` up sees no flake, and flakes share the drops' `max_streaks` quads. False: the window rises with
+    /// a camera more than half of it above the floor (`rain::flake_y`) and flakes have `max_flakes`.
+    pub snow_legacy: bool,
     /// Prefix meshes: the pass draws the smallest of the `count >> k` quad meshes (k = 0..=draw_levels) that holds the falling quads
     /// (`intensity x count`), so vertex work follows intensity within 2x. 0 draws every quad at any intensity (the cost gate's red arm).
     pub draw_levels: u32,
@@ -957,7 +968,7 @@ impl Default for RainCfg {
             wet_up_per_s: 1.0 / 40.0, dry_per_s: 1.0 / 240.0, wet_threshold: 0.05, wet_darken: 0.35, wet_roughness: 0.35, wet_reflectance: 0.5,
             light_gain: 1.0, sun_share: 0.65, sky_share: 0.35, night_floor: 0.04, cloud_dim: 0.8, level_scale: 1.2, light_color: [1.0, 0.98, 0.95],
             day_from_deg: -6.0, day_to_deg: 10.0, dim_from: 0.2, dim_to: 0.7, force: None, wet_epsilon: 0.002,
-            kind_force: None, snow_fall_mps: 1.0, snow_drift: 1.0, snow_drift_max: 15.0, flake_m: 0.025, flake_alpha: 1.0, flutter_m: 0.25, flutter_hz: 0.4, snow_half_m: 13.3, draw_levels: 6, shelter_cell_m: 0.5, shelter_max_cells: 1 << 20, ignore_shelter: false,
+            kind_force: None, snow_fall_mps: 1.0, snow_drift: 1.0, snow_drift_max: 15.0, flake_m: 0.025, flake_alpha: 1.0, flutter_m: 0.25, flutter_hz: 0.4, snow_half_m: 13.3, max_flakes: 192000, snow_legacy: false, draw_levels: 6, shelter_cell_m: 0.5, shelter_max_cells: 1 << 20, ignore_shelter: false,
             cover_force: None, cover_up_per_s: 1.0 / 120.0, melt_per_s: 1.0 / 900.0, melt_c: 0.5, snow_color: [0.9, 0.9, 0.93], snow_roughness: 0.7, cover_slope_lo: 0.6, cover_slope_hi: 0.85,
             capture: false, capture_m: 128.0, capture_px: 512, capture_every: 4, capture_height_m: 300.0,
         }

@@ -196,10 +196,11 @@ pub struct StormGpu { pub n: u32, pub pad0: u32, pub pad1: u32, pub pad2: u32, p
 impl Default for StormGpu { fn default() -> Self { Self { n: 0, pad0: 0, pad1: 0, pad2: 0, cells: [Vec4::ZERO; 64] } } }
 
 /// Uniform at cloud bind group binding 7 (clouds_march.wesl `Flashes`): live flashes lighting the clouds, world frame. `p[i]` = position
-/// (xyz) and glow radius (w, m); `l[i]` = colour x `lightning::cloud_flash_scale` (rgb, lux m^2). Filled by src/lightning.rs.
+/// (xyz) and glow radius (w, m); `l[i]` = colour x `lightning::cloud_flash_scale` (rgb, cd/m^2 m^2); `od_steps` = storm optical-depth
+/// samples toward each flash (0 = no occlusion, `storms.lightning.cloud_legacy`). Filled by src/lightning.rs.
 #[derive(Clone, Copy, ShaderType)]
-pub struct FlashGpu { pub n: u32, pub pad0: u32, pub pad1: u32, pub pad2: u32, pub p: [Vec4; 4], pub l: [Vec4; 4] }
-impl Default for FlashGpu { fn default() -> Self { Self { n: 0, pad0: 0, pad1: 0, pad2: 0, p: [Vec4::ZERO; 4], l: [Vec4::ZERO; 4] } } }
+pub struct FlashGpu { pub n: u32, pub od_steps: u32, pub pad1: u32, pub pad2: u32, pub p: [Vec4; 4], pub l: [Vec4; 4] }
+impl Default for FlashGpu { fn default() -> Self { Self { n: 0, od_steps: 0, pad1: 0, pad2: 0, p: [Vec4::ZERO; 4], l: [Vec4::ZERO; 4] } } }
 
 /// Main world -> render world, every frame.
 #[derive(Resource, Clone, ExtractResource)]

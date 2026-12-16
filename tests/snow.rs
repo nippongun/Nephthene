@@ -1,6 +1,7 @@
 //! Snow gate (headless; every shot is the `sky` example in `--shot` mode). Manual: `cargo test --release --test snow --
 //! --ignored --nocapture --test-threads=1`. Metrics print before asserting; every threshold is a budget with a stated reason.
 //! G27: cold air turns the rain streaks into round flakes.
+//! G89: falling snow reads at 1080p from the ground and from 30 m up (the flake window and count).
 mod common;
 use common::*;
 use image::RgbImage;
@@ -63,4 +64,40 @@ fn g27_cold_air_falls_as_snow() {
     if share < G27_SHARE { f.push(format!("share {share:.4} < {G27_SHARE}: the flakes do not read in the sky")); }
     if red_ratio < G27_ROUND { f.push(format!("red arm ratio {red_ratio:.2} < {G27_ROUND}: forced rain does not read as streaks, so the metric cannot tell them apart")); }
     finish("G27", f);
+}
+
+/// The G89 scene, as a landscape film's snow clip: preset fair_cumulus, 13 h, no ground fog, wind 8 m/s from 300 deg, all snow
+/// (`rain.kind_force` 1: G27 checks that cold air gives it), the ground cover held at 0 so only the falling snow differs between
+/// the arms, plus `sets`. Poses `snow_near` (1.7 m) and `snow_far` (30 m up, the camera over the 30 m window), 1920x1080, 42 deg.
+fn snow_frame(label: &str, pose: &str, sets: &[&str]) -> RgbImage {
+    let mut args = vec!["--preset", "fair_cumulus", "--hour", "13", "--without", "ground_fog", "--set", "wind.from_deg=300", "--set", "wind.speed_mps=8",
+                        "--set", "rain.kind_force=1.0", "--set", "rain.cover_force=0.0"];
+    for s in sets { args.extend(["--set", *s]); }
+    still(label, pose, &args)
+}
+
+/// Share of the pixels whose luma moved by more than 2 levels between `a` and `b` (every pixel looks through the air the snow falls in).
+fn changed(a: &RgbImage, b: &RgbImage) -> f32 {
+    a.pixels().zip(b.pixels()).filter(|(p, q)| (luma(p) - luma(q)).abs() > 2.0).count() as f32 / (a.width() * a.height()) as f32
+}
+
+/// G89: snowfall at `rain.force` 0.6 changes at least G27's 1% of the frame against `rain.force` 0 (the rain scene's budget:
+/// precipitation that changes less does not read), from the ground and from 30 m up. Red arm `rain.snow_legacy` (the window on the
+/// floor, the drops' 24000 quads) must stay under it at both.
+const G89_SHARE: f32 = G27_SHARE;
+
+#[test]
+#[ignore = "manual gate"]
+fn g89_snowfall_reads_near_and_far() {
+    let mut f = vec![];
+    for pose in ["snow_near", "snow_far"] {
+        let dry = snow_frame(&format!("g89_dry_{pose}"), pose, &["rain.force=0.0"]);
+        let on = snow_frame(&format!("g89_on_{pose}"), pose, &["rain.force=0.6"]);
+        let red = snow_frame(&format!("g89_red_{pose}"), pose, &["rain.force=0.6", "rain.snow_legacy=true"]);
+        let (score, red_score) = (changed(&on, &dry), changed(&red, &dry));
+        println!("G89 {pose} share changed by the snowfall: {score:.4} (budget >= {G89_SHARE}); red arm (snow_legacy) {red_score:.4} (must be < {G89_SHARE})");
+        if score < G89_SHARE { f.push(format!("{pose}: {score:.4} < {G89_SHARE}: the snowfall does not read")); }
+        if red_score >= G89_SHARE { f.push(format!("{pose}: red arm {red_score:.4} >= {G89_SHARE}: the old flakes pass")); }
+    }
+    finish("G89", f);
 }
