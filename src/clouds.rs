@@ -211,7 +211,7 @@ pub(crate) fn drive(
                 *shown = bakes;
             }
             (m.gpu.oro_origin, m.gpu.oro_size, m.gpu.oro_weight) = (Vec2::new(t.min_x, t.max_z), t.n as f32 * t.cell_m, wx.cfg.orographic.cover_weight);
-            m.gpu.oro_type = wx.cfg.orographic.type_weight;
+            (m.gpu.oro_type, m.gpu.oro_dry) = (wx.cfg.orographic.type_weight, wx.cfg.orographic.lee_dry);
         }
         None => m.gpu.oro_size = 0.0,
     }
@@ -233,6 +233,7 @@ pub(crate) fn drive(
     (m.gpu.sky_cone_m, m.gpu.sky_cone_taps, m.gpu.sky_cone_k, m.gpu.ground_cone_k) = (lk.sky_cone_m, lk.sky_cone_taps.clamp(1, 4), lk.sky_cone_k, lk.ground_cone_k);
     let f = &wx.cfg.clouds.far_lod;
     (m.gpu.far_on, m.gpu.far_m, m.gpu.far_samples, m.gpu.far_detail, m.gpu.far_terrain) = (f.enabled as u32 as f32, f.start_m, f.samples.max(1) as f32, f.detail as u32 as f32, f.past_terrain as u32 as f32);
+    (m.gpu.terrain_lift, m.gpu.terrain_skirt) = (wx.cfg.clouds.terrain_lift, wx.cfg.clouds.terrain_skirt_m);
     let p = &wx.cfg.clouds.poster;
     (m.gpu.poster, m.gpu.poster_edge, m.gpu.poster_aa_px, m.gpu.poster_lit_blur) = (p.enabled as u32, p.edge, p.aa_px, p.lit_blur);
 }

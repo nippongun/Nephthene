@@ -87,7 +87,8 @@ Core tests (run by `cargo test --release`). Budgets are in the test comments.
 ## Limits
 
 - Off by default until the owner checks the look on the GPU (docs/handover.md). The cap cloud lives in the cloud layer (from
-  clouds.bottom_m), not on the terrain.
+  clouds.bottom_m), not on the terrain, unless `clouds.terrain_lift` lifts its base with the ground; `orographic.lee_dry` clears the
+  lee where the air sinks (docs/research/orographic_clouds.md, gates G91 and G92).
 - The upwind base is sampled every cell along one mean wind; a curving wind (the wind field, roadmap Phase 2) would follow its streamlines.
 - One tile around the camera, rebaked when stale, with no cache per (tile, wind octant) (docs/decisions.md). A rebake is one FFT of a
   256 x 256 padded square (twice the tile) and the upwind march, about 48 ms on the cloud CPU (12 ms without the march), in the

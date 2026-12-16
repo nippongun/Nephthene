@@ -233,6 +233,8 @@
     "light_mean_erode": false,
     "column_cover": false,
     "column_taper": 0.0,
+    "terrain_lift": 0.0,
+    "terrain_skirt_m": 0.0,
     "look": {
       "cov_boost": 1.5,
       "tower_vsq": 0.3,
@@ -737,6 +739,7 @@
     "tile_base": false,
     "cover_weight": 1.0,
     "type_weight": 0.0,
+    "lee_dry": 0.0,
     "tile_px": 128,
     "cell_m": 200.0,
     "rebake_m": 3200.0,

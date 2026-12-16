@@ -1,7 +1,7 @@
 //! Orographic precipitation, main world: bakes `nephthene_core::orographic` over the `Ground` around the camera and keeps the latest
 //! tile (fixed to the terrain); `sky::tick` folds it into `Weather.here`, so rain, fog and the panel read it. The first bake runs at
 //! once (deterministic shots), later ones in the background when the tile goes stale. Off (`orographic.enabled` false) or without a
-//! `Ground` it holds no tile and costs nothing. The cloud shader does not read it yet (slice 2).
+//! `Ground` it holds no tile and costs nothing.
 use std::sync::Arc;
 use bevy::{pbr::AtmosphereSettings, prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}};
 use nephthene_core::{self as w, orographic as o};
@@ -49,7 +49,7 @@ fn bake(mut st: ResMut<Orographic>, wx: Res<Weather>, ground: Option<Res<Ground>
 /// Keep a finished tile and say so (one line per bake).
 fn land(st: &mut Orographic, t: o::Tile) {
     let max = |f: &[f32]| f.iter().cloned().fold(0.0, f32::max);
-    println!("OROGRAPHIC tile ({:.0}, {:.0}) wind ({:.1}, {:.1}) m/s air {:.1} C dew {:.1} C (at the reference altitude): max precip {:.2} cover {:.2}", t.centre[0], t.centre[1], t.wind[0], t.wind[1], t.temp_c, t.dew_c, max(&t.precip), max(&t.cover));
+    println!("OROGRAPHIC tile ({:.0}, {:.0}) wind ({:.1}, {:.1}) m/s air {:.1} C dew {:.1} C (at the reference altitude): max precip {:.2} cover {:.2} descent {:.2}", t.centre[0], t.centre[1], t.wind[0], t.wind[1], t.temp_c, t.dew_c, max(&t.precip), max(&t.cover), max(&t.descent));
     st.bakes += 1;
     st.tile = Some(Arc::new(t));
 }

@@ -152,6 +152,11 @@ pub struct CloudGpu {
     pub sky_cone_k: f32,
     /// clouds.look.ground_cone_k: the same for the ground bounce, from two points below the sample, 0 = off (clouds_march.wesl).
     pub ground_cone_k: f32,
+    /// orographic.lee_dry: the tile's descent (B) dries the cover and the tile's precipitation (map_sample); 0 = off.
+    pub oro_dry: f32,
+    /// clouds.terrain_lift and clouds.terrain_skirt_m (clouds_march.wesl `density2_shell`); 0 = off.
+    pub terrain_lift: f32,
+    pub terrain_skirt: f32,
 }
 
 /// Uniform for clouds_shadow.wesl (field order identical in the shader): the cookie's light-plane frame, see nephthene_core shadow_*.
