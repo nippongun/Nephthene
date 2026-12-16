@@ -185,11 +185,8 @@ All of these are headless. Run each with `cargo test --release --test <suite> --
 |---|---|
 | `clouds` | G7-G14, G39: temporal stability, ridge steps, speckle (a few minutes of GPU time) |
 | `fog` | G15-G21, G34-G36: terrain fog, mountain shadow, god rays |
-| `lightning` | G23-G24, G30: the channel reads as a line, the flash lights the ground |
 | `storms` | G25-G26, G32, G86, G90: a storm overhead rains on the camera, rain shafts under a storm, no strip under distant storms, soft shaft sides under a storm and under ordinary raining cloud |
-| `snow`, `snow_cover` | G27, G29: flakes in cold air, snow on the ground |
 | `lightning` | G23-G24, G30, G88: the channel reads as a line, the flash lights the ground, its cloud lights by day |
-| `storms` | G25-G26, G32: a storm overhead rains on the camera, rain shafts under a storm, no strip under distant storms |
 | `snow`, `snow_cover` | G27, G89, G29: flakes in cold air, snowfall reads from the ground and from 30 m up, snow on the ground |
 | `cookie` | G38: the cloud shadow moves every frame and has soft edges |
 | `far_lod`, `edge_lod` | G40, G33: the LODs change little and only where they should; G87 (tests/clouds.rs): far_lod clouds meet a ridge without 8 px blocks (build the example first) |
