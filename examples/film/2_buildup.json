@@ -1,0 +1,14 @@
+{
+  "args": ["--preset", "fair_cumulus", "--hour", "11", "--live", "--set", "clouds.render_scale=1.0", "--set", "clouds.update_div=1",
+           "--set", "clouds.detail_strength=1.0", "--set", "clouds.wind_scale=10", "--set", "orographic.enabled=true",
+           "--set", "map.default_coverage=0.05", "--set", "map.default_coverage_swing=0.03", "--set", "wind.from_deg=260", "--set", "wind.speed_mps=10"],
+  "duration_s": 8, "fps": 30, "every": 4, "settle": 240, "size": [1920, 1080],
+  "camera": [
+    {"t": 0, "pos": [3600, 640, -2600], "look_at": [-3500, 1900, -6800], "fov_deg": 58},
+    {"t": 8, "pos": [3000, 720, -3700], "look_at": [-3500, 2100, -6200], "fov_deg": 58}
+  ],
+  "weather": [
+    {"t": 0, "set": {"hour": 11.0, "orographic.cover_weight": 0.15, "orographic.type_weight": 0.0}},
+    {"t": 8, "set": {"hour": 14.5, "orographic.cover_weight": 1.0, "orographic.type_weight": 0.6}}
+  ]
+}

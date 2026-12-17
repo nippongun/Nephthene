@@ -1,0 +1,74 @@
+{
+  "args": [
+    "--preset",
+    "fair_cumulus",
+    "--hour",
+    "5.6",
+    "--set",
+    "clouds.render_scale=1.0",
+    "--set",
+    "clouds.update_div=1",
+    "--set",
+    "ground_fog.force=0.95"
+  ],
+  "duration_s": 8,
+  "fps": 30,
+  "every": 4,
+  "settle": 240,
+  "size": [
+    1920,
+    1080
+  ],
+  "camera": [
+    {
+      "t": 0,
+      "pos": [
+        -600,
+        1300,
+        -2000
+      ],
+      "look_at": [
+        8000,
+        450,
+        2000
+      ],
+      "fov_deg": 58
+    },
+    {
+      "t": 8,
+      "pos": [
+        200,
+        1220,
+        -700
+      ],
+      "look_at": [
+        8000,
+        520,
+        3200
+      ],
+      "fov_deg": 55
+    }
+  ],
+  "weather": [
+    {
+      "t": 0,
+      "set": {
+        "hour": 5.6,
+        "ground_fog.force": 0.95
+      }
+    },
+    {
+      "t": 2,
+      "set": {
+        "ground_fog.force": 0.95
+      }
+    },
+    {
+      "t": 8,
+      "set": {
+        "hour": 6.15,
+        "ground_fog.force": 0.3
+      }
+    }
+  ]
+}

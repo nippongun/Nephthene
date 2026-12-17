@@ -1,0 +1,99 @@
+{
+  "args": [
+    "--preset",
+    "fair_cumulus",
+    "--hour",
+    "15",
+    "--live",
+    "--set",
+    "clouds.render_scale=1.0",
+    "--set",
+    "clouds.update_div=1",
+    "--set",
+    "clouds.detail_strength=1.0",
+    "--set",
+    "clouds.wind_scale=4",
+    "--set",
+    "orographic.enabled=true",
+    "--set",
+    "orographic.type_weight=0.5",
+    "--set",
+    "orographic.gain=1.6",
+    "--set",
+    "map.default_coverage=0.05",
+    "--set",
+    "map.default_coverage_swing=0.03",
+    "--set",
+    "wind.from_deg=260",
+    "--set",
+    "wind.speed_mps=12",
+    "--set",
+    "shafts.top_fade_m=500",
+    "--set",
+    "shafts.blur=1.0",
+    "--set",
+    "shafts.cloud_hi=0.8",
+    "--set",
+    "shafts.xz_m=500",
+    "--set",
+    "shafts.sigma=0.05",
+    "--set",
+    "orographic.lee_dry=1.0",
+    "--set",
+    "clouds.terrain_lift=1.0",
+    "--set",
+    "clouds.terrain_skirt_m=150"
+  ],
+  "duration_s": 8,
+  "fps": 30,
+  "every": 4,
+  "settle": 240,
+  "size": [
+    1920,
+    1080
+  ],
+  "camera": [
+    {
+      "t": 0,
+      "pos": [
+        7600,
+        1250,
+        1700
+      ],
+      "look_at": [
+        -3000,
+        1250,
+        -4500
+      ],
+      "fov_deg": 38
+    },
+    {
+      "t": 8,
+      "pos": [
+        6900,
+        1180,
+        800
+      ],
+      "look_at": [
+        -3000,
+        1200,
+        -4700
+      ],
+      "fov_deg": 36
+    }
+  ],
+  "weather": [
+    {
+      "t": 0,
+      "set": {
+        "hour": 15.0
+      }
+    },
+    {
+      "t": 8,
+      "set": {
+        "hour": 15.8
+      }
+    }
+  ]
+}

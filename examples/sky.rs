@@ -62,13 +62,13 @@ impl MaterialExtension for WeatherSurface {
 
 /// Uniform for surface.wesl (field order identical in the shader).
 #[derive(Clone, Copy, Default, ShaderType)]
-struct SurfaceGpu {
+pub struct SurfaceGpu {
     snow_color: Vec3, wet: f32, snow: f32, wet_darken: f32, wet_roughness: f32, snow_roughness: f32, slope_lo: f32, slope_hi: f32,
 }
 
 /// The look values come from `rain` in the config, which publishes them as suggestions; the shader mirrors
 /// `core::rain::snow_mask` and the darkening half of `core::rain::wet_look`.
-fn surface_gpu(c: &w::RainCfg, s: w::rain::Surface) -> SurfaceGpu {
+pub fn surface_gpu(c: &w::RainCfg, s: w::rain::Surface) -> SurfaceGpu {
     SurfaceGpu { snow_color: Vec3::from(c.snow_color), wet: s.wetness, snow: s.snow, wet_darken: c.wet_darken,
                  wet_roughness: c.wet_roughness, snow_roughness: c.snow_roughness, slope_lo: c.cover_slope_lo, slope_hi: c.cover_slope_hi }
 }
@@ -92,7 +92,7 @@ fn surface_system(surfaces: Surfaces, wx: Res<Weather>, cam: Query<&GlobalTransf
 #[derive(Deserialize, Clone)]
 struct Pose { name: String, pos: [f32; 3], look_at: [f32; 3], #[serde(default)] fov_deg: Option<f32>, #[serde(default)] size: Option<[u32; 2]> }
 
-struct Args(Vec<String>);
+pub struct Args(Vec<String>);
 impl Args {
     fn get(&self, k: &str) -> Option<String> { self.0.iter().position(|s| s == k).and_then(|i| self.0.get(i + 1).cloned()) }
     fn all(&self, k: &str) -> Vec<String> { self.0.iter().enumerate().filter(|(_, s)| *s == k).filter_map(|(i, _)| self.0.get(i + 1).cloned()).collect() }
@@ -106,8 +106,9 @@ fn pose(name: &str) -> Pose {
     poses.into_iter().find(|p| p.name == name).unwrap_or_else(|| die(&format!("unknown pose {name}")))
 }
 
-/// Default config, then --config, then --hour / --live, then each --set path=json (dotted path into the config tree).
-fn config(a: &Args, shot: bool) -> Config {
+/// Default config, then --preset, then the host's `base` (partial JSON), then --config, then --hour / --live, then each --set path=json
+/// (dotted path into the config tree).
+fn config(a: &Args, shot: bool, base: &str) -> Config {
     let mut v = serde_json::to_value(Config::default()).unwrap();
     let merge = w::presets::merge_json;
     if let Some(n) = a.get("--preset") {
@@ -115,6 +116,7 @@ fn config(a: &Args, shot: bool) -> Config {
         let p = Config::preset(&n).unwrap_or_else(|| die(&format!("unknown preset {n}; presets:\n{}", list.join("\n"))));
         merge(&mut v, serde_json::to_value(p).unwrap());
     }
+    merge(&mut v, serde_json::from_str(base).expect("base config"));
     if let Some(p) = a.get("--config") {
         let s = std::fs::read_to_string(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
         merge(&mut v, serde_json::from_str(&s).unwrap_or_else(|e| die(&format!("{p}: {e}"))));
@@ -139,9 +141,24 @@ fn without(a: &Args) -> Vec<Module> {
 }
 
 fn main() {
-    let args = Args(std::env::args().skip(1).collect());
+    run("{}", |app, args| {
+        if args.has("--terrain") { app.insert_resource(nephthene::Ground(nephthene::core::fog::test_valley())); }
+        if args.has("--mountains") { app.insert_resource(nephthene::Ground(nephthene::core::terrain::mountains())); }
+        if args.has("--roof") || args.has("--canopy") { app.insert_resource(Roof { shelter: args.has("--roof") }); }
+        if args.has("--room") || args.has("--room-window") { app.insert_resource(Room { window: args.has("--room-window"), lit: args.has("--room-lit"), tint: args.has("--room-tint"), deep: args.has("--room-deep") }); }
+        app.add_systems(Startup, scene);
+    });
+}
+
+/// The app without a scene: arguments, config (`base`: the host's own defaults, partial JSON), plugins, this file's surface material,
+/// and the shot or look-around camera. `host` adds the scene (examples/showcase.rs includes this file as a module and passes its own).
+pub fn run(base: &str, host: impl FnOnce(&mut App, &Args)) { run_with(std::env::args().skip(1).collect(), base, host) }
+
+/// `run` with the arguments given instead of the command line's (examples/showcase.rs `--film` prepends a clip's own).
+pub fn run_with(args: Vec<String>, base: &str, host: impl FnOnce(&mut App, &Args)) {
+    let args = Args(args);
     let shot = args.get("--shot");
-    let cfg = config(&args, shot.is_some());
+    let cfg = config(&args, shot.is_some(), base);
     let off = without(&args);
     if args.has("--print-config") { println!("{}", cfg.to_json()); return; }
     let start = args.get("--pose").map(|n| pose(&n));
@@ -164,12 +181,9 @@ fn main() {
     } else {
         app.add_plugins(plugins);
     }
-    if args.has("--terrain") { app.insert_resource(nephthene::Ground(nephthene::core::fog::test_valley())); }
-    if args.has("--mountains") { app.insert_resource(nephthene::Ground(nephthene::core::terrain::mountains())); }
-    if args.has("--roof") || args.has("--canopy") { app.insert_resource(Roof { shelter: args.has("--roof") }); }
-    if args.has("--room") || args.has("--room-window") { app.insert_resource(Room { window: args.has("--room-window"), lit: args.has("--room-lit"), tint: args.has("--room-tint"), deep: args.has("--room-deep") }); }
     let plugin = off.into_iter().fold(NephthenePlugin::new(cfg.clone()), |p, m| p.without(m));
-    app.add_plugins(plugin).insert_resource(Cfg(cfg)).add_systems(Startup, scene);
+    app.add_plugins(plugin).insert_resource(Cfg(cfg));
+    host(&mut app, &args);
     // The host owns its surfaces: this example's material, its shader and the system that fills it from Nephthene's published state.
     load_internal_asset!(app, SURFACE_SHADER, "surface.wesl", Shader::from_wesl);
     app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default())
@@ -192,7 +206,7 @@ struct Room { window: bool, lit: bool, tint: bool, deep: bool }
 #[derive(Resource)]
 struct StartPose(Option<Pose>);
 #[derive(Component)]
-struct Cam;
+pub struct Cam;
 
 fn camera_bundle(cfg: &Config) -> impl Bundle {
     let f = &cfg.fog;
@@ -257,7 +271,7 @@ fn scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
 }
 
 /// A height grid as a triangle mesh, one vertex per cell centre (rows north to south), smooth normals.
-fn terrain_mesh(g: &nephthene::core::rain::HeightGrid) -> Mesh {
+pub fn terrain_mesh(g: &nephthene::core::rain::HeightGrid) -> Mesh {
     use bevy::{asset::RenderAssetUsages, mesh::{Indices, PrimitiveTopology}};
     let pos: Vec<[f32; 3]> = (0..g.w * g.h).map(|k| [g.min_x + ((k % g.w) as f32 + 0.5) * g.cell_m, g.y[k as usize], g.max_z - ((k / g.w) as f32 + 0.5) * g.cell_m]).collect();
     let idx: Vec<u32> = (0..g.h - 1).flat_map(|j| (0..g.w - 1).flat_map(move |i| { let a = j * g.w + i; [a, a + 1, a + g.w, a + 1, a + g.w + 1, a + g.w] })).collect();
@@ -267,7 +281,7 @@ fn terrain_mesh(g: &nephthene::core::rain::HeightGrid) -> Mesh {
 
 /// The ground beyond the terrain: a disc about 540 km in radius that drops with the planet's curve (y = -d^2 / 2R), so from any camera
 /// height up to about 23 km its edge lies below the horizon. Rings grow outward (fine near the centre, coarse far away).
-fn ground_disc() -> Mesh {
+pub fn ground_disc() -> Mesh {
     use bevy::{asset::RenderAssetUsages, mesh::{Indices, PrimitiveTopology}};
     // ponytail: R is Bevy's Atmosphere::earth inner radius (6360 km), which the plugin spawns; read it from the Atmosphere to support
     // other planets. The ring spacing (first ring 50 m, x1.2 per ring, 52 rings) and the 128 segments are mesh resolution, not look.
@@ -453,10 +467,11 @@ fn panel_scroll_test(shot: Res<Shot>, target: Res<Target>, mut input: MessageWri
 }
 
 #[derive(Resource)]
-struct Target(Handle<Image>);
+pub struct Target(Handle<Image>);
 
+/// The shot in progress. `fired`: the settle frames are done and the first image is taken; then `frames` counts updates since.
 #[derive(Resource)]
-struct Shot { pose: Pose, resize: Option<(u32, [u32; 2])>, atmo_off: Option<(u32, u32)>, out: String, frames: u32, fired: bool, taken: u32, seq: Option<(u32, u32, Option<Vec<u32>>)>, sf: f32, sway: Option<f32>, turn: Option<(f32, f32)>, glide: Option<Vec3>, settle: u32, timeout: f32, panel_test: bool, panel_red: bool, describe: bool, no_tonemap: bool }
+pub struct Shot { pose: Pose, resize: Option<(u32, [u32; 2])>, atmo_off: Option<(u32, u32)>, out: String, pub frames: u32, pub fired: bool, taken: u32, seq: Option<(u32, u32, Option<Vec<u32>>)>, sf: f32, sway: Option<f32>, turn: Option<(f32, f32)>, glide: Option<Vec3>, settle: u32, timeout: f32, panel_test: bool, panel_red: bool, describe: bool, no_tonemap: bool }
 
 fn target_image(images: &mut Assets<Image>, [w, h]: [u32; 2]) -> Handle<Image> {
     let mut img = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
@@ -512,7 +527,7 @@ fn cam_motion(mut cams: Query<&mut Transform, With<Cam>>, shot: Res<Shot>, mut b
     }
 }
 
-fn drive(mut commands: Commands, mut shot: ResMut<Shot>, target: Res<Target>, wx: Res<Weather>, mut exit: MessageWriter<AppExit>, mut started: Local<Option<std::time::Instant>>, mut ready_frames: Local<u32>) {
+pub fn drive(mut commands: Commands, mut shot: ResMut<Shot>, target: Res<Target>, wx: Res<Weather>, mut exit: MessageWriter<AppExit>, mut started: Local<Option<std::time::Instant>>, mut ready_frames: Local<u32>) {
     // The panel test takes no shot and exits on its own; only the wall-clock timeout still applies.
     if shot.panel_test {
         if started.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f32() > shot.timeout { eprintln!("timeout"); exit.write(AppExit::from_code(3)); }
