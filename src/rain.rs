@@ -58,6 +58,24 @@ impl Plugin for RainPlugin {
     }
 }
 
+/// Mark only one active camera to use its [`GlobalTransform`] for [`RainState::sheltered`] and the rain capture,
+/// even without [`AtmosphereSettings`]. Without a marker, both follow the first atmosphere view.
+/// This marker does not change weather map sampling.
+#[derive(Component)]
+pub struct RainObserver;
+
+#[derive(SystemParam)]
+struct RainView<'w, 's> {
+    observer: Query<'w, 's, &'static GlobalTransform, (With<RainObserver>, Without<RainCapture>)>,
+    atmosphere: Query<'w, 's, &'static GlobalTransform, With<AtmosphereSettings>>,
+}
+
+impl RainView<'_, '_> {
+    fn eye(&self) -> Option<Vec3> {
+        self.observer.iter().next().or_else(|| self.atmosphere.iter().next()).map(GlobalTransform::translation)
+    }
+}
+
 /// Marks a mesh precipitation stops on (a roof, an overhang): rain, snow and splashes land on the top of its world bounding box and
 /// none falls below it. The box is axis-aligned, so mark roof meshes, not whole buildings with open sides.
 #[derive(Component)]
@@ -217,7 +235,7 @@ fn world_box(a: &Aabb, t: &GlobalTransform) -> (Vec3, Vec3) {
         .fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min(p), h.max(p)))
 }
 
-fn state(time: Res<Time>, wx: Res<Weather>, mut rain: ResMut<RainState>, cam: Query<&GlobalTransform, With<AtmosphereSettings>>, roofs: Option<Res<Roofs>>) {
+fn state(time: Res<Time>, wx: Res<Weather>, mut rain: ResMut<RainState>, view: RainView, roofs: Option<Res<Roofs>>) {
     let force = rain.panel.or(rain.force);
     let c = &wx.cfg.rain;
     rain.intensity = r::intensity(c, &wx.here, force);
@@ -235,7 +253,7 @@ fn state(time: Res<Time>, wx: Res<Weather>, mut rain: ResMut<RainState>, cam: Qu
     // Snow does not wet the ground: only the liquid share counts.
     rain.wetness = r::wetness_step(c, rain.wetness, r::liquid(rain.intensity, rain.kind), time.delta_secs());
     rain.snow_cover = r::snow_cover_step(c, rain.snow_cover, rain.intensity, rain.kind, wx.air.temp_c, time.delta_secs());
-    rain.sheltered = roofs.as_deref().zip(cam.iter().next()).is_some_and(|(s, t)| r::sheltered(&s.grid, t.translation()));
+    rain.sheltered = roofs.as_deref().zip(view.eye()).is_some_and(|(s, eye)| r::sheltered(&s.grid, eye));
 }
 
 /// Rain light before exposure: the exposure curve's scene level (so streaks sit at the same display brightness the sun/sky give surfaces),
@@ -273,7 +291,7 @@ fn drive(time: Res<Time>, wx: Res<Weather>, rain: Res<RainState>, roofs: Option<
 /// Config rain.capture: keeps one capture camera over the view camera (spawned when on, despawned when off or under `ignore_shelter`,
 /// the test switch that ignores every shelter), active every `capture_every` frames. On those frames its centre snaps to whole texels
 /// (so the map does not swim) and the rain materials take its corner, so the corner always matches the heights just captured.
-fn capture_cam(mut commands: Commands, wx: Res<Weather>, view: Query<&GlobalTransform, With<AtmosphereSettings>>,
+fn capture_cam(mut commands: Commands, wx: Res<Weather>, view: RainView,
     mut cams: Query<(Entity, &mut Camera, &mut Transform, &RainCapture)>, quads: Query<&RainQuads>, mut mats: ResMut<Assets<RainMaterial>>,
     mut images: ResMut<Assets<Image>>, mut frame: Local<u32>) {
     use bevy::{camera::{ImageRenderTarget, RenderTarget, ScalingMode}, core_pipeline::{prepass::DepthPrepass, tonemapping::{DebandDither, Tonemapping}},
@@ -285,8 +303,14 @@ fn capture_cam(mut commands: Commands, wx: Res<Weather>, view: Query<&GlobalTran
         for m in &quads { if let Some(mut mat) = mats.get_mut(&m.0) { mat.gpu.c_on = 0; } }
         return;
     }
-    // No view camera (or it lost its atmosphere): stop capturing at a stale position.
-    let Some(eye) = view.iter().next().map(|t| t.translation()) else { for (_, mut cam, ..) in &mut cams { cam.is_active = false; } return };
+    // Keep the targets but stop sampling stale heights until the next due capture.
+    let Some(eye) = view.eye() else {
+        for (_, mut cam, ..) in &mut cams { if cam.is_active { cam.is_active = false; } }
+        for m in &quads {
+            if mats.get(&m.0).is_some_and(|mat| mat.gpu.c_on != 0) { mats.get_mut(&m.0).unwrap().gpu.c_on = 0; }
+        }
+        return;
+    };
     let Ok((_, mut cam, mut t, cap)) = cams.single_mut() else {
         let px = c.capture_px.max(1);
         let size = Extent3d { width: px, height: px, depth_or_array_layers: 1 };
@@ -359,6 +383,79 @@ impl Surfaces<'_> {
 #[cfg(test)]
 mod roof_tests {
     use super::*;
+
+    #[test]
+    fn rain_observer_overrides_the_atmosphere_view_until_removed() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let eye = |view: RainView| view.eye();
+        let atmosphere = world.spawn((AtmosphereSettings::default(), GlobalTransform::from_translation(Vec3::Y))).id();
+        let observer = world.spawn((RainObserver, GlobalTransform::from_translation(Vec3::X))).id();
+        assert_eq!(world.run_system_once(eye).unwrap(), Some(Vec3::X));
+        world.entity_mut(observer).remove::<RainObserver>();
+        assert_eq!(world.run_system_once(eye).unwrap(), Some(Vec3::Y));
+        world.despawn(atmosphere);
+        assert_eq!(world.run_system_once(eye).unwrap(), None);
+        world.entity_mut(observer).insert(RainObserver);
+        assert_eq!(world.run_system_once(eye).unwrap(), Some(Vec3::X));
+    }
+
+    fn rain_app() -> App {
+        let mut app = App::new();
+        let mut cfg = w::Config::default();
+        cfg.sky.msaa_fix = false;
+        cfg.map.default_px = 2;
+        cfg.rain.capture = true;
+        cfg.rain.ignore_shelter = false;
+        cfg.rain.capture_every = 2;
+        crate::sky::build(&mut app, &cfg, w::WeatherMap::procedural(&cfg.map), None);
+        app
+    }
+
+    #[test]
+    fn shelter_follows_the_rain_observer_without_an_atmosphere() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = rain_app();
+        let world = app.world_mut();
+        world.init_resource::<Time>();
+        world.init_resource::<RainState>();
+        let boxes = vec![(Vec3::new(-2.0, 3.0, -2.0), Vec3::new(2.0, 4.0, 2.0))];
+        world.insert_resource(Roofs { grid: r::shelter_grid(&boxes, 1.0, 256), boxes, tex: default() });
+        let observer = world.spawn((RainObserver, GlobalTransform::IDENTITY)).id();
+        world.run_system_once(state).unwrap();
+        assert!(world.resource::<RainState>().sheltered);
+        world.entity_mut(observer).insert(GlobalTransform::from_translation(Vec3::X * 10.0));
+        world.run_system_once(state).unwrap();
+        assert!(!world.resource::<RainState>().sheltered);
+    }
+
+    #[test]
+    fn lost_observer_disables_heights_until_next_capture() {
+        let mut app = rain_app();
+        let world = app.world_mut();
+        world.init_resource::<Assets<Image>>();
+        let mut mats = Assets::<RainMaterial>::default();
+        let m = mats.add(RainMaterial { gpu: RainGpu::default(), ground: default(), shelter: default(), capture: default() });
+        world.insert_resource(mats);
+        world.spawn(RainQuads(m.clone(), vec![]));
+        let observer = world.spawn((RainObserver, GlobalTransform::IDENTITY)).id();
+        let cap = world.spawn((Camera::default(), Transform::default(), GlobalTransform::IDENTITY, RainCapture { height: default(), px: 8, span: 8.0 })).id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(capture_cam);
+        let mut step = |world: &mut World| {
+            schedule.run(world);
+            (world.get::<Camera>(cap).unwrap().is_active, world.resource::<Assets<RainMaterial>>().get(&m).unwrap().gpu.c_on)
+        };
+        assert_eq!(step(world), (false, 0));
+        assert_eq!(step(world), (true, 1));
+        world.entity_mut(observer).remove::<RainObserver>();
+        world.entity_mut(cap).insert(RainObserver);
+        assert_eq!(step(world), (false, 0));
+        world.entity_mut(cap).remove::<RainObserver>();
+        world.entity_mut(observer).insert(RainObserver);
+        assert_eq!(step(world), (false, 0));
+        assert_eq!(step(world), (true, 1));
+    }
 
     /// A roof re-flagged as changed without moving must not rebuild the grid or rewrite the texture; a moved, added or removed roof must.
     #[test]
