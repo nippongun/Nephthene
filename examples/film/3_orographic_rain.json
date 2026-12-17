@@ -12,7 +12,7 @@
     "--set",
     "clouds.detail_strength=1.0",
     "--set",
-    "clouds.wind_scale=10",
+    "clouds.wind_scale=4",
     "--set",
     "orographic.enabled=true",
     "--set",
@@ -36,7 +36,13 @@
     "--set",
     "shafts.xz_m=500",
     "--set",
-    "shafts.sigma=0.05"
+    "shafts.sigma=0.05",
+    "--set",
+    "orographic.lee_dry=1.0",
+    "--set",
+    "clouds.terrain_lift=1.0",
+    "--set",
+    "clouds.terrain_skirt_m=150"
   ],
   "duration_s": 8,
   "fps": 30,
